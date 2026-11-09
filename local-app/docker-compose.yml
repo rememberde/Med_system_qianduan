@@ -62,11 +62,13 @@ services:
 
       DB_HOST: mysql
 
-      DB_USER: ${DB_USER:-root}
+      # 应用使用受限账号（案 §6.2）：DB_APP_USER 只对业务表有 DML 权限，
+      # 对审计表只有 SELECT/INSERT，从账号层面阻止改删审计。root 仅留运维手工使用。
+      DB_USER: ${DB_APP_USER:-root}
 
-      DB_USERNAME: ${DB_USER:-root}
+      DB_USERNAME: ${DB_APP_USER:-root}
 
-      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_PASSWORD: ${DB_APP_PASSWORD:-changeme}
 
       DB_NAME: ${DB_NAME:-cell}
 

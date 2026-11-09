@@ -45,6 +45,13 @@ from models_tables import (
     InfoPolygonsTable,
 )
 from models_tables import MaskTable, PictureTable, YoloRectTable, YoloPolygonsTable, CoordinateRectTable, CoordinatePolygonsTable
+from models_tables import (
+    QptiffAuditLog,
+    QptiffAnnotationSnapshot,
+    QptiffCaseRegionStat,
+    QptiffCaseTimeEvent,
+    QptiffReportArchive,
+)
 from utils.image_processor import ImageProcessor
 from campus_proxy import register_campus_proxy_routes
 from campus_network import campus_proxies
@@ -262,6 +269,173 @@ def ensure_qptiff_workflow_schema():
             QptiffNotificationTable.__table__.create(db.engine, checkfirst=True)
         except Exception as err:
             print("创建消息通知表失败:", err)
+
+
+# ---------------------------------------------------------------------------
+# 审计与查询统计：建表 / 补列 / 不可篡改触发器 / 启动自检
+# 设计见 docx/审计与查询统计方案-待审核.md §3、§6、§8.1
+# ---------------------------------------------------------------------------
+
+AUDIT_MODELS = (
+    QptiffAuditLog,
+    QptiffAnnotationSnapshot,
+    QptiffCaseRegionStat,
+    QptiffCaseTimeEvent,
+    QptiffReportArchive,
+)
+
+# 只追加表：禁止 UPDATE / DELETE
+AUDIT_IMMUTABLE_TABLES = (
+    "qptiff_audit_log",
+    "qptiff_case_time_event",
+    "qptiff_report_archive",
+)
+
+CASE_AUDIT_COLUMNS = {
+    "submitted_at": "DATETIME(6) NULL",
+    "detected_at": "DATETIME(6) NULL",
+    "report_submitted_at": "DATETIME(6) NULL",
+    "review_archived_at": "DATETIME(6) NULL",
+    "software_version": "VARCHAR(64) NULL",
+    "model_version": "VARCHAR(128) NULL",
+}
+
+
+def _audit_trigger_name(table_name, event):
+    return f"trg_{table_name}_no_{event.lower()}"
+
+
+def _existing_trigger_names():
+    rows = db.session.execute(
+        text(
+            "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS "
+            "WHERE TRIGGER_SCHEMA = DATABASE()"
+        )
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _ensure_audit_triggers():
+    existing = _existing_trigger_names()
+    failed = []
+    for table_name in AUDIT_IMMUTABLE_TABLES:
+        for event in ("UPDATE", "DELETE"):
+            name = _audit_trigger_name(table_name, event)
+            if name in existing:
+                continue
+            sql = (
+                f"CREATE TRIGGER {name} BEFORE {event} ON {table_name} "
+                f"FOR EACH ROW SIGNAL SQLSTATE '45000' "
+                f"SET MESSAGE_TEXT = '{table_name} is append-only'"
+            )
+            try:
+                db.session.execute(text(sql))
+                db.session.commit()
+                logger.info("审计触发器已创建: %s", name)
+            except Exception as err:  # 权限不足等，交由自检统一拒绝启动
+                db.session.rollback()
+                logger.error("审计触发器创建失败 %s: %s", name, err)
+                failed.append(name)
+    return failed
+
+
+def _can_write_table_as_current_user(table_name):
+    """判断当前数据库账号对该表是否有 UPDATE / DELETE 权限。
+
+    MySQL 8 的 information_schema.TRIGGERS 只对持有 TRIGGER 权限的账号可见，
+    受限账号（如 qptiff_app）查不到触发器。此时以「账号无写权限」作为权限层已生效的证据。
+    """
+    try:
+        rows = db.session.execute(text("SHOW GRANTS")).fetchall()
+    except Exception as err:
+        logger.warning("读取数据库授权失败，按有写权限处理: %s", err)
+        return True
+    target = f"`{table_name}`".upper()
+    for row in rows:
+        grant = str(row[0]).upper()
+        if "ALL PRIVILEGES ON *.*" in grant:
+            return True
+        if "UPDATE" in grant or "DELETE" in grant:
+            if "ON `CELL`.*" in grant or "ON *.*" in grant:
+                return True
+            if target in grant:
+                return True
+    return False
+
+
+def _assert_audit_triggers():
+    existing = _existing_trigger_names()
+    missing_tables = [
+        table_name
+        for table_name in AUDIT_IMMUTABLE_TABLES
+        if any(
+            _audit_trigger_name(table_name, event) not in existing
+            for event in ("UPDATE", "DELETE")
+        )
+    ]
+    if not missing_tables:
+        logger.info("审计触发器自检通过（%d 个）", len(AUDIT_IMMUTABLE_TABLES) * 2)
+        return
+
+    message = (
+        "审计防篡改未生效：以下表触发器缺失且当前账号有写权限 -> "
+        + ", ".join(missing_tables)
+    )
+    logger.critical(message)
+    raise RuntimeError(message)
+
+
+def ensure_audit_schema():
+    """建审计表、补病例表列、建不可篡改触发器并自检。幂等，可重复执行。"""
+    inspector = inspect(db.engine)
+    existing_tables = set(inspector.get_table_names())
+
+    for model in AUDIT_MODELS:
+        if model.__tablename__ in existing_tables:
+            continue
+        model.__table__.create(db.engine, checkfirst=True)
+        logger.info("审计表已创建: %s", model.__tablename__)
+
+    case_table = QptiffWorkflowCaseTable.__tablename__
+    if case_table in existing_tables:
+        existing_columns = {c["name"] for c in inspector.get_columns(case_table)}
+        added = []
+        for column_name, column_type in CASE_AUDIT_COLUMNS.items():
+            if column_name in existing_columns:
+                continue
+            db.session.execute(
+                text(f"ALTER TABLE {case_table} ADD COLUMN {column_name} {column_type}")
+            )
+            added.append(column_name)
+        if added:
+            db.session.commit()
+            logger.info("病例表补列: %s", ", ".join(added))
+        # submitted_at 回填（幂等，只补空值）
+        db.session.execute(
+            text(
+                f"UPDATE {case_table} SET submitted_at = created_at "
+                "WHERE submitted_at IS NULL"
+            )
+        )
+        db.session.commit()
+
+    # 触发器只由具备写权限的高权限账号（运维 root）维护：
+    # 受限账号既看不到 information_schema.TRIGGERS，也没有创建触发器所需的 SUPER，
+    # 强行创建只会刷 1419 错误。此时权限层（无 UPDATE/DELETE 授权）已构成防护。
+    writable_tables = [
+        table_name
+        for table_name in AUDIT_IMMUTABLE_TABLES
+        if _can_write_table_as_current_user(table_name)
+    ]
+    if not writable_tables:
+        logger.info(
+            "当前数据库账号对审计表无 UPDATE/DELETE 权限，权限层已生效，"
+            "跳过触发器创建与自检"
+        )
+        return
+
+    _ensure_audit_triggers()
+    _assert_audit_triggers()
 
 
 def _as_utc(dt):
@@ -742,6 +916,10 @@ with app.app_context():  # 创建不存在数据库表, 需要放在类定义之
         seed_qptiff_pilot_users()
     except Exception as e:  
         print(f"Error occurred: {e}")  
+
+# 审计 schema 单独处理：触发器缺失等同于没有防篡改，必须阻断启动
+with app.app_context():
+    ensure_audit_schema()
 
 @app.route('/')  
 def index():
