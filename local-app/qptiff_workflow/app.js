@@ -990,6 +990,7 @@ async function renderAdmin(role) {
                     <div><h3>注册审核</h3></div>
                     <div class="actions">
                         <button type="button" data-open-audit>审计查询</button>
+                        <button type="button" data-open-stats>统计报表</button>
                         <button type="button" data-refresh-awaits>刷新</button>
                     </div>
                 </div>
@@ -998,6 +999,7 @@ async function renderAdmin(role) {
         </section>
     `;
     view.querySelector('[data-open-audit]').addEventListener('click', () => setRoute('audit'));
+    view.querySelector('[data-open-stats]').addEventListener('click', () => setRoute('statistics'));
     view.querySelector('[data-refresh-awaits]').addEventListener('click', loadAwaitList);
     await loadAwaitList();
 }
@@ -1985,6 +1987,369 @@ async function toggleAuditDetail(auditId) {
     }
 }
 
+const STAT_COLORS = {
+    submitted: '#0f766e',
+    detected: '#2563eb',
+    report_submitted: '#b45309',
+    review_archived: '#7c3aed',
+};
+const STAT_SIGNAL_COLORS = { red: '#dc2626', green: '#16a34a', yellow: '#eab308' };
+const statPageState = { data: null };
+
+function statDateTimeInput(date) {
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function statsFilterValues() {
+    const read = (id) => (document.getElementById(id)?.value || '').trim();
+    return {
+        start: auditDateTimeToIso(read('statStart')),
+        end: auditDateTimeToIso(read('statEnd')),
+        granularity: read('statGranularity') || 'day',
+        probe_name: read('statProbeName'),
+        probe_type: read('statProbeType'),
+        signal_color: read('statSignal'),
+        doctor: read('statDoctor'),
+        reviewer: read('statReviewer'),
+    };
+}
+
+function statsParams(extra = {}) {
+    const params = new URLSearchParams();
+    Object.entries({ ...statsFilterValues(), ...extra }).forEach(([key, value]) => {
+        if (value) params.set(key, value);
+    });
+    return params;
+}
+
+function statSummaryCards(data) {
+    const cards = [
+        ['命中病例', data.scope.case_count, '例'],
+        ...data.time_features.map((feature) => [feature.label, data.totals[feature.key] || 0, '例']),
+        ['信号点数', data.signals.total, '个'],
+    ];
+    return cards.map(([label, value, unit]) => `
+        <div class="stat-card">
+            <span class="stat-card-label">${escapeHtml(label)}</span>
+            <strong class="stat-card-value">${value}</strong>
+            <span class="stat-card-unit">${escapeHtml(unit)}</span>
+        </div>
+    `).join('');
+}
+
+function statLegend(features) {
+    return features.map((feature) => `
+        <span class="stat-legend-item"><i style="background:${STAT_COLORS[feature.key]}"></i>${escapeHtml(feature.label)}</span>
+    `).join('');
+}
+
+function statChartFrame(buckets, features, width, height) {
+    const padLeft = 38;
+    const padRight = 12;
+    const padTop = 14;
+    const padBottom = 30;
+    const plotHeight = height - padTop - padBottom;
+
+    let maxValue = 0;
+    buckets.forEach((bucket) => {
+        features.forEach((feature) => {
+            maxValue = Math.max(maxValue, bucket[feature.key] || 0);
+        });
+    });
+    const tickCount = 4;
+    const step = Math.max(1, Math.ceil(Math.max(1, maxValue) / tickCount));
+    const topValue = step * tickCount;
+    const yOf = (value) => padTop + plotHeight - (plotHeight * (value / topValue));
+
+    const parts = [];
+    for (let i = 0; i <= tickCount; i += 1) {
+        const value = step * i;
+        const y = yOf(value);
+        parts.push(`<line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="#e8ecef" stroke-width="1"/>`);
+        parts.push(`<text x="${padLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#5b6b73">${value}</text>`);
+    }
+    return { padLeft, padRight, padTop, padBottom, plotHeight, topValue, yOf, parts };
+}
+
+function statXAxis(buckets, xOf, height, maxLabels) {
+    const every = Math.max(1, Math.ceil(buckets.length / maxLabels));
+    return buckets.map((bucket, index) => {
+        if (index % every !== 0 && index !== buckets.length - 1) return '';
+        return `<text x="${xOf(index).toFixed(1)}" y="${height - 10}" text-anchor="middle" font-size="10" fill="#5b6b73">${escapeHtml(bucket.label)}</text>`;
+    }).join('');
+}
+
+function statGroupedBar(data, available) {
+    const features = data.time_features || [];
+    const buckets = data.buckets || [];
+    const target = Math.max(520, available || 820);
+    const group = Math.round(Math.min(140, Math.max(52, (target - 48) / buckets.length)));
+    const width = 48 + group * buckets.length;
+    const height = 250;
+    const frame = statChartFrame(buckets, features, width, height);
+    const barWidth = Math.max(10, Math.min(22, Math.floor(group / 6)));
+    const barGap = 3;
+    const innerWidth = features.length * barWidth + (features.length - 1) * barGap;
+    const parts = frame.parts.slice();
+
+    buckets.forEach((bucket, index) => {
+        const groupX = frame.padLeft + index * group + (group - innerWidth) / 2;
+        features.forEach((feature, featureIndex) => {
+            const value = bucket[feature.key] || 0;
+            if (!value) return;
+            const barHeight = Math.max(1, frame.plotHeight * (value / frame.topValue));
+            const x = groupX + featureIndex * (barWidth + barGap);
+            parts.push(
+                `<rect x="${x.toFixed(1)}" y="${(frame.padTop + frame.plotHeight - barHeight).toFixed(1)}" width="${barWidth}" height="${barHeight.toFixed(1)}" rx="2" fill="${STAT_COLORS[feature.key]}">`
+                + `<title>${escapeHtml(bucket.key)} ${escapeHtml(feature.label)}：${value}</title></rect>`
+            );
+        });
+    });
+
+    const xOf = (index) => frame.padLeft + index * group + group / 2;
+    parts.push(statXAxis(buckets, xOf, height, 14));
+    return `<svg class="stat-chart" viewBox="0 0 ${width} ${height}" style="width:100%;max-width:${width}px;height:auto" role="img" aria-label="时段量柱状图">${parts.join('')}</svg>`;
+}
+
+function statLineChart(data, available) {
+    const features = data.time_features || [];
+    const buckets = data.buckets || [];
+    const width = Math.round(Math.max(720, Math.min(available || 880, 1100)));
+    const height = 250;
+    const frame = statChartFrame(buckets, features, width, height);
+    const stepX = (width - frame.padLeft - frame.padRight) / buckets.length;
+    const xOf = (index) => frame.padLeft + stepX * (index + 0.5);
+    const parts = frame.parts.slice();
+
+    features.forEach((feature) => {
+        const points = buckets.map((bucket, index) => (
+            `${xOf(index).toFixed(1)},${frame.yOf(bucket[feature.key] || 0).toFixed(1)}`
+        )).join(' ');
+        parts.push(`<polyline points="${points}" fill="none" stroke="${STAT_COLORS[feature.key]}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`);
+        buckets.forEach((bucket, index) => {
+            const value = bucket[feature.key] || 0;
+            if (!value) return;
+            parts.push(
+                `<circle cx="${xOf(index).toFixed(1)}" cy="${frame.yOf(value).toFixed(1)}" r="2.4" fill="${STAT_COLORS[feature.key]}">`
+                + `<title>${escapeHtml(bucket.key)} ${escapeHtml(feature.label)}：${value}</title></circle>`
+            );
+        });
+    });
+
+    parts.push(statXAxis(buckets, xOf, height, 12));
+    return `<svg class="stat-chart" viewBox="0 0 ${width} ${height}" style="width:100%;max-width:${width}px;height:auto" role="img" aria-label="时段量折线图">${parts.join('')}</svg>`;
+}
+
+function statChart(data, available) {
+    const buckets = data.buckets || [];
+    const features = data.time_features || [];
+    if (!buckets.length) {
+        return '<div class="empty-state">没有可展示的时间桶。</div>';
+    }
+    const hasValue = buckets.some((bucket) => features.some((feature) => (bucket[feature.key] || 0) > 0));
+    if (!hasValue) {
+        return '<div class="empty-state">所选时段内没有时点记录。</div>';
+    }
+    return buckets.length > 12 ? statLineChart(data, available) : statGroupedBar(data, available);
+}
+
+function statDistribution(title, items, emptyText) {
+    if (!items.length) {
+        return `<div class="stat-block"><h4>${escapeHtml(title)}</h4><div class="empty-state">${escapeHtml(emptyText)}</div></div>`;
+    }
+    const max = Math.max(...items.map((item) => item.count)) || 1;
+    const rows = items.map((item) => `
+        <div class="stat-bar-row">
+            <span class="stat-bar-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+            <span class="stat-bar-track"><span class="stat-bar-fill" style="width:${(item.count / max * 100).toFixed(1)}%"></span></span>
+            <span class="stat-bar-value">${item.count}<span class="muted"> ${(item.ratio * 100).toFixed(1)}%</span></span>
+        </div>
+    `).join('');
+    return `<div class="stat-block"><h4>${escapeHtml(title)}</h4><div class="stat-bars">${rows}</div></div>`;
+}
+
+function statSignals(data) {
+    const signals = data.signals;
+    if (!signals.total) {
+        return `<div class="stat-block"><h4>信号颜色分布</h4><div class="empty-state">所选范围内没有已标注的信号点。</div><p class="muted">${escapeHtml(signals.basis)}</p></div>`;
+    }
+    const segments = [['red', '红色'], ['green', '绿色'], ['yellow', '黄色']]
+        .filter(([key]) => signals[key] > 0)
+        .map(([key, label]) => {
+            const ratio = (signals[key] / signals.total * 100).toFixed(2);
+            return `<span class="stat-stack-seg" style="width:${ratio}%;background:${STAT_SIGNAL_COLORS[key]}" title="${label}：${signals[key]}（${ratio}%）"><span>${signals[key]}</span></span>`;
+        })
+        .join('');
+    const legend = [['red', '红色'], ['green', '绿色'], ['yellow', '黄色']].map(([key, label]) => `
+        <span class="stat-legend-item"><i style="background:${STAT_SIGNAL_COLORS[key]}"></i>${label} ${signals[key]}<span class="muted"> ${(signals.ratio[key] * 100).toFixed(1)}%</span></span>
+    `).join('');
+    return `
+        <div class="stat-block">
+            <h4>信号颜色分布</h4>
+            <div class="stat-stack">${segments}</div>
+            <div class="stat-legend">${legend}</div>
+            <p class="muted">合计 ${signals.total} 个信号点；已标注病例 ${signals.cases_with_annotation} 例，未标注 ${signals.cases_without_annotation} 例。${escapeHtml(signals.basis)}</p>
+        </div>
+    `;
+}
+
+function renderStatisticsBody(data, available) {
+    const emptyHint = data.scope.case_count === 0
+        ? '<div class="recognize-status warning">所选条件下没有病例，下列统计均为 0。</div>'
+        : '';
+    return `
+        ${emptyHint}
+        <div class="stat-cards">${statSummaryCards(data)}</div>
+        <div class="stat-block">
+            <div class="stat-block-head">
+                <h4>时段量（${escapeHtml(data.range.granularity_label)}）</h4>
+                <span class="muted">${escapeHtml(data.range.start_local)} ~ ${escapeHtml(data.range.end_local)}（本地 UTC+8）</span>
+            </div>
+            <div class="stat-legend">${statLegend(data.time_features)}</div>
+            ${statChart(data, available)}
+            <p class="muted">${escapeHtml(data.scope.note)}。各时点按自身发生时间分桶，同一病例可分别计入不同时点。</p>
+        </div>
+        <div class="stat-grid-2">
+            ${statDistribution('探针名称分布', data.probes.by_name, '所选范围内没有病例。')}
+            ${statDistribution('探针类型分布', data.probes.by_type, '所选范围内没有病例。')}
+        </div>
+        ${statSignals(data)}
+    `;
+}
+
+async function loadStatistics() {
+    const box = document.getElementById('statContent');
+    if (!box) return;
+    box.innerHTML = '<div class="empty-state">正在统计…</div>';
+    try {
+        const params = statsParams();
+        const data = await apiFetch(`/api/qptiff_statistics/summary?${params.toString()}`);
+        statPageState.data = data;
+        const available = Math.max(560, (view.clientWidth || 1024) - 110);
+        box.innerHTML = renderStatisticsBody(data, available);
+    } catch (error) {
+        statPageState.data = null;
+        box.innerHTML = `<div class="recognize-status warning">${escapeHtml(error.message)}</div>`;
+    }
+}
+
+async function renderStatisticsPage() {
+    if (!ensureLogin()) return;
+    const options = await loadAuditFilterOptions();
+    const probeTypes = (options.probe_types || []).map(
+        (item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`
+    ).join('');
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(roles.admin)}
+            <div class="task-card">
+                <div class="section-title">
+                    <div>
+                        <h3>统计报表</h3>
+                        <p class="muted">按检测时段、探针、人员统计工作量与信号分布；数字口径见各图下方说明。</p>
+                    </div>
+                    <div class="actions">
+                        <button type="button" data-back-admin>返回管理台</button>
+                        <button type="button" data-stat-export="csv">导出 CSV</button>
+                        <button type="button" data-stat-export="xlsx">导出 Excel</button>
+                        <button type="button" data-stat-export="pdf">导出 PDF</button>
+                    </div>
+                </div>
+                <div class="audit-filters stat-filters">
+                    <label>开始时间<input id="statStart" type="datetime-local"></label>
+                    <label>结束时间<input id="statEnd" type="datetime-local"></label>
+                    <label>粒度<select id="statGranularity">
+                        <option value="day">按日</option>
+                        <option value="week">按周</option>
+                        <option value="month">按月</option>
+                    </select></label>
+                    <label>探针名称<input id="statProbeName" type="text" placeholder="支持模糊"></label>
+                    <label>探针类型<select id="statProbeType"><option value="">全部</option>${probeTypes}</select></label>
+                    <label>信号颜色<select id="statSignal">
+                        <option value="">全部</option>
+                        <option value="red">含红色信号</option>
+                        <option value="green">含绿色信号</option>
+                        <option value="yellow">含黄色信号</option>
+                    </select></label>
+                    <label>检测医生<input id="statDoctor" type="text" placeholder="用户名，精确"></label>
+                    <label>审核人<input id="statReviewer" type="text" placeholder="用户名，精确"></label>
+                    <div class="audit-filter-actions">
+                        <button class="primary" type="button" data-stat-search>查询</button>
+                        <button type="button" data-stat-days="7">近7天</button>
+                        <button type="button" data-stat-days="30">近30天</button>
+                        <button type="button" data-stat-days="90">近90天</button>
+                    </div>
+                </div>
+                <div id="statContent" class="stat-content">正在统计…</div>
+            </div>
+        </section>
+    `;
+
+    view.querySelector('[data-back-admin]').addEventListener('click', () => setRoute('admin'));
+    view.querySelector('[data-stat-search]').addEventListener('click', loadStatistics);
+    view.querySelectorAll('[data-stat-days]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const days = Number(button.dataset.statDays) || 30;
+            const end = new Date();
+            const start = new Date();
+            start.setDate(start.getDate() - (days - 1));
+            start.setHours(0, 0, 0, 0);
+            document.getElementById('statStart').value = statDateTimeInput(start);
+            document.getElementById('statEnd').value = statDateTimeInput(end);
+            loadStatistics();
+        });
+    });
+    view.querySelectorAll('[data-stat-export]').forEach((button) => {
+        button.addEventListener('click', async () => {
+            if (!statPageState.data) {
+                alert('请先查询统计数据');
+                return;
+            }
+            const format = button.dataset.statExport;
+            const params = statsParams({ format });
+            button.disabled = true;
+            try {
+                const response = await fetch(`/api/qptiff_statistics/export?${params.toString()}`, { credentials: 'same-origin' });
+                if (!response.ok) {
+                    const payload = await response.json().catch(() => ({}));
+                    alert(payload.error || '导出失败');
+                    return;
+                }
+                const disposition = response.headers.get('Content-Disposition') || '';
+                const matched = disposition.match(/filename=([^;]+)/i);
+                const filename = matched ? matched[1].trim().replace(/^"|"$/g, '') : `qptiff_statistics.${format}`;
+                const blob = await response.blob();
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+            } catch (error) {
+                alert(error.message || '导出失败');
+            } finally {
+                button.disabled = false;
+            }
+        });
+    });
+    view.querySelectorAll('.audit-filters input').forEach((input) => {
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') loadStatistics();
+        });
+    });
+
+    const end = new Date();
+    const start = new Date();
+    start.setDate(start.getDate() - 29);
+    start.setHours(0, 0, 0, 0);
+    document.getElementById('statStart').value = statDateTimeInput(start);
+    document.getElementById('statEnd').value = statDateTimeInput(end);
+    await loadStatistics();
+}
+
+
 async function render() {
     await loadCurrentUser();
     const route = getRoute();
@@ -1998,8 +2363,8 @@ async function render() {
         return;
     }
     const userRoute = currentUser?.role || 'login';
-    const isAdminAudit = routeInfo.name === 'audit' && currentUser?.role === 'admin';
-    if (route !== userRoute && route !== 'login' && !isAdminAudit) {
+    const isAdminPage = ['audit', 'statistics'].includes(routeInfo.name) && currentUser?.role === 'admin';
+    if (route !== userRoute && route !== 'login' && !isAdminPage) {
         if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
             await renderReviewerCase(routeInfo.caseId);
             return;
@@ -2014,6 +2379,7 @@ async function render() {
     } else if (userRoute === 'reviewer') renderReviewer(roles.reviewer);
     else if (userRoute === 'admin') {
         if (routeInfo.name === 'audit') await renderAuditLogPage();
+        else if (routeInfo.name === 'statistics') await renderStatisticsPage();
         else await renderAdmin(roles.admin);
     }
     else renderLogin();

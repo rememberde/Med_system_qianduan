@@ -3556,6 +3556,7 @@ AUDIT_TARGET_LABELS = {
     "report": "报告",
     "time": "时点",
     "audit": "审计",
+    "statistics": "统计报表",
 }
 
 CASE_TIME_FIELD_MAP = {
@@ -3822,33 +3823,7 @@ def _apply_case_filters(query):
 
     signal_color = (request.args.get("signal_color") or "").strip()
     if signal_color:
-        column = SIGNAL_COLOR_MAP.get(signal_color)
-        if column is None:
-            raise ValueError("signal_color 仅支持 red / green / yellow")
-        latest_versions = (
-            db.session.query(
-                QptiffAnnotationSnapshot.case_id.label("case_id"),
-                db.func.max(QptiffAnnotationSnapshot.version).label("version"),
-            )
-            .group_by(QptiffAnnotationSnapshot.case_id)
-            .subquery()
-        )
-        matched = (
-            db.session.query(QptiffCaseRegionStat.case_id)
-            .join(
-                latest_versions,
-                db.and_(
-                    QptiffCaseRegionStat.case_id == latest_versions.c.case_id,
-                    QptiffCaseRegionStat.snapshot_version == latest_versions.c.version,
-                ),
-            )
-            .filter(column > 0)
-            .distinct()
-            .subquery()
-        )
-        query = query.filter(
-            QptiffWorkflowCaseTable.case_id.in_(db.session.query(matched.c.case_id))
-        )
+        query = _apply_signal_color_filter(query, signal_color)
     return query
 
 
@@ -4164,6 +4139,455 @@ def qptiff_case_timeline(case_id):
         },
         "audit": [_audit_row_dict(row) for row in logs],
     })
+
+
+
+# ---------------------------------------------------------------------------
+# 统计报表（P5）
+# ---------------------------------------------------------------------------
+
+STAT_TIME_FEATURES = (
+    ("submitted", "送检"),
+    ("detected", "检测完成"),
+    ("report_submitted", "提交报告"),
+    ("review_archived", "审核归档"),
+)
+
+STAT_FEATURE_COLUMNS = {
+    "submitted": QptiffWorkflowCaseTable.submitted_at,
+    "detected": QptiffWorkflowCaseTable.detected_at,
+    "report_submitted": QptiffWorkflowCaseTable.report_submitted_at,
+    "review_archived": QptiffWorkflowCaseTable.review_archived_at,
+}
+
+STAT_GRANULARITIES = ("day", "week", "month")
+STAT_GRANULARITY_LABELS = {"day": "按日", "week": "按周", "month": "按月"}
+STAT_DEFAULT_DAYS = 30
+STAT_MAX_BUCKETS = 400
+STAT_SCOPE_NOTE = "统计范围为四个时点任一落入所选时段的病例（并满足探针、人员、信号筛选）"
+STAT_SIGNAL_LABELS = (("red", "红色"), ("green", "绿色"), ("yellow", "黄色"))
+
+
+def _apply_signal_color_filter(query, signal_color):
+    """只保留「最新快照版本中该颜色信号数 > 0」的病例。"""
+    column = SIGNAL_COLOR_MAP.get(signal_color)
+    if column is None:
+        raise ValueError("signal_color 仅支持 red / green / yellow")
+    latest_versions = (
+        db.session.query(
+            QptiffAnnotationSnapshot.case_id.label("case_id"),
+            db.func.max(QptiffAnnotationSnapshot.version).label("version"),
+        )
+        .group_by(QptiffAnnotationSnapshot.case_id)
+        .subquery()
+    )
+    matched = (
+        db.session.query(QptiffCaseRegionStat.case_id)
+        .join(
+            latest_versions,
+            db.and_(
+                QptiffCaseRegionStat.case_id == latest_versions.c.case_id,
+                QptiffCaseRegionStat.snapshot_version == latest_versions.c.version,
+            ),
+        )
+        .filter(column > 0)
+        .distinct()
+        .subquery()
+    )
+    return query.filter(
+        QptiffWorkflowCaseTable.case_id.in_(db.session.query(matched.c.case_id))
+    )
+
+
+def _statistics_range():
+    """解析时段；缺省为最近 30 天（本地 UTC+8）。"""
+    start_utc = _parse_query_dt(request.args.get("start"))
+    end_utc = _parse_query_dt(request.args.get("end"), end_of_day=True)
+    defaulted = False
+    now_local = datetime.utcnow() + timedelta(hours=8)
+
+    if end_utc is None:
+        end_local = now_local.replace(hour=23, minute=59, second=59, microsecond=0)
+        defaulted = True
+    else:
+        end_local = end_utc + timedelta(hours=8)
+    if start_utc is None:
+        start_local = (now_local - timedelta(days=STAT_DEFAULT_DAYS - 1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        defaulted = True
+    else:
+        start_local = start_utc + timedelta(hours=8)
+
+    if start_local > end_local:
+        raise ValueError("开始时间不能晚于结束时间")
+    return start_local, end_local, defaulted
+
+
+def _stat_bucket_key(local_dt, granularity):
+    if granularity == "week":
+        iso = local_dt.isocalendar()
+        return "{:04d}-W{:02d}".format(iso[0], iso[1])
+    if granularity == "month":
+        return local_dt.strftime("%Y-%m")
+    return local_dt.strftime("%Y-%m-%d")
+
+
+def _stat_bucket_label(key, granularity):
+    if granularity == "day":
+        return key[5:]
+    if granularity == "week":
+        return key.split("-")[-1]
+    return key
+
+
+def _stat_bucket_cursor(start_local, end_local, granularity):
+    """生成连续桶（含无数据的空桶），返回 [(start_date, key, label)]。"""
+    start_day = start_local.date()
+    end_day = end_local.date()
+    cursors = []
+    if granularity == "month":
+        cursor = start_day.replace(day=1)
+        while cursor <= end_day:
+            cursors.append(cursor)
+            cursor = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
+    elif granularity == "week":
+        cursor = start_day - timedelta(days=start_day.weekday())
+        while cursor <= end_day:
+            cursors.append(cursor)
+            cursor += timedelta(days=7)
+    else:
+        cursor = start_day
+        while cursor <= end_day:
+            cursors.append(cursor)
+            cursor += timedelta(days=1)
+
+    buckets = []
+    for cursor in cursors:
+        key = _stat_bucket_key(datetime(cursor.year, cursor.month, cursor.day), granularity)
+        buckets.append((cursor, key, _stat_bucket_label(key, granularity)))
+    return buckets
+
+
+def _statistics_scope_query():
+    query = _workflow_case_query_for_current_user()
+    probe_name = (request.args.get("probe_name") or "").strip()
+    if probe_name:
+        query = query.filter(QptiffWorkflowCaseTable.probe_name.like("%{}%".format(probe_name)))
+    probe_type = (request.args.get("probe_type") or "").strip()
+    if probe_type:
+        query = query.filter(QptiffWorkflowCaseTable.probe_type == probe_type)
+    for key, column in (
+        ("doctor", QptiffWorkflowCaseTable.assigned_doctor_username),
+        ("reviewer", QptiffWorkflowCaseTable.assigned_reviewer_username),
+    ):
+        value = (request.args.get(key) or "").strip()
+        if value:
+            query = query.filter(column == value)
+    signal_color = (request.args.get("signal_color") or "").strip()
+    if signal_color:
+        query = _apply_signal_color_filter(query, signal_color)
+    return query
+
+
+def _statistics_collect():
+    """按请求参数汇总统计；返回可直接 jsonify 的字典。"""
+    granularity = (request.args.get("granularity") or "day").strip().lower()
+    if granularity not in STAT_GRANULARITIES:
+        raise ValueError("granularity 仅支持 day / week / month")
+
+    start_local, end_local, defaulted = _statistics_range()
+    buckets = _stat_bucket_cursor(start_local, end_local, granularity)
+    if len(buckets) > STAT_MAX_BUCKETS:
+        raise ValueError(
+            "所选时段在「{}」粒度下会生成 {} 个时间桶，超过上限 {}，请缩短时段或改用周/月粒度".format(
+                STAT_GRANULARITY_LABELS[granularity], len(buckets), STAT_MAX_BUCKETS
+            )
+        )
+
+    start_utc = start_local - timedelta(hours=8)
+    end_utc = end_local - timedelta(hours=8)
+    in_range = [
+        db.and_(column.isnot(None), column >= start_utc, column <= end_utc)
+        for column in STAT_FEATURE_COLUMNS.values()
+    ]
+
+    scope = (
+        _statistics_scope_query()
+        .filter(db.or_(*in_range))
+        .with_entities(
+            QptiffWorkflowCaseTable.case_id.label("case_id"),
+            QptiffWorkflowCaseTable.probe_name.label("probe_name"),
+            QptiffWorkflowCaseTable.probe_type.label("probe_type"),
+            QptiffWorkflowCaseTable.submitted_at.label("submitted"),
+            QptiffWorkflowCaseTable.detected_at.label("detected"),
+            QptiffWorkflowCaseTable.report_submitted_at.label("report_submitted"),
+            QptiffWorkflowCaseTable.review_archived_at.label("review_archived"),
+        )
+        .subquery()
+    )
+    rows = db.session.query(scope).all()
+
+    bucket_rows = {}
+    for cursor, key, label in buckets:
+        item = {
+            "key": key,
+            "label": label,
+            "bucket_start": cursor.strftime("%Y-%m-%d"),
+        }
+        for feature, _ in STAT_TIME_FEATURES:
+            item[feature] = 0
+        bucket_rows[key] = item
+
+    for row in rows:
+        for feature, _ in STAT_TIME_FEATURES:
+            value = getattr(row, feature)
+            if not value or value < start_utc or value > end_utc:
+                continue
+            local = value + timedelta(hours=8)
+            key = _stat_bucket_key(local, granularity)
+            if key in bucket_rows:
+                bucket_rows[key][feature] += 1
+
+    totals = {feature: 0 for feature, _ in STAT_TIME_FEATURES}
+    for item in bucket_rows.values():
+        for feature, _ in STAT_TIME_FEATURES:
+            totals[feature] += item[feature]
+
+    case_count = len(rows)
+    name_counter = {}
+    type_counter = {}
+    for row in rows:
+        name = (row.probe_name or "").strip() or "未填写"
+        probe_kind = (row.probe_type or "").strip() or "未填写"
+        name_counter[name] = name_counter.get(name, 0) + 1
+        type_counter[probe_kind] = type_counter.get(probe_kind, 0) + 1
+
+    def _distribution(counter):
+        items = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
+        return [
+            {
+                "name": name,
+                "count": count,
+                "ratio": round(count / case_count, 4) if case_count else 0,
+            }
+            for name, count in items
+        ]
+
+    signal_totals = {"red": 0, "green": 0, "yellow": 0}
+    cases_with_annotation = 0
+    if case_count:
+        latest = (
+            db.session.query(
+                QptiffAnnotationSnapshot.case_id.label("case_id"),
+                db.func.max(QptiffAnnotationSnapshot.version).label("version"),
+            )
+            .filter(
+                QptiffAnnotationSnapshot.case_id.in_(db.session.query(scope.c.case_id))
+            )
+            .group_by(QptiffAnnotationSnapshot.case_id)
+            .subquery()
+        )
+        summed = (
+            db.session.query(
+                db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_red), 0),
+                db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_green), 0),
+                db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_yellow), 0),
+                db.func.count(db.func.distinct(QptiffCaseRegionStat.case_id)),
+            )
+            .join(
+                latest,
+                db.and_(
+                    QptiffCaseRegionStat.case_id == latest.c.case_id,
+                    QptiffCaseRegionStat.snapshot_version == latest.c.version,
+                ),
+            )
+            .one()
+        )
+        signal_totals = {
+            "red": int(summed[0] or 0),
+            "green": int(summed[1] or 0),
+            "yellow": int(summed[2] or 0),
+        }
+        cases_with_annotation = int(summed[3] or 0)
+
+    signal_total = sum(signal_totals.values())
+    signals = {
+        "red": signal_totals["red"],
+        "green": signal_totals["green"],
+        "yellow": signal_totals["yellow"],
+        "total": signal_total,
+        "ratio": {
+            key: (round(value / signal_total, 4) if signal_total else 0)
+            for key, value in signal_totals.items()
+        },
+        "cases_with_annotation": cases_with_annotation,
+        "cases_without_annotation": case_count - cases_with_annotation,
+        "basis": "取每个病例最新 snapshot_version 的区域统计求和",
+    }
+
+    return {
+        "range": {
+            "start": _isoformat_utc(start_utc),
+            "end": _isoformat_utc(end_utc),
+            "start_local": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "end_local": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "granularity": granularity,
+            "granularity_label": STAT_GRANULARITY_LABELS[granularity],
+            "defaulted": defaulted,
+            "bucket_count": len(buckets),
+        },
+        "scope": {
+            "case_count": case_count,
+            "role": get_qptiff_session_role(),
+            "note": STAT_SCOPE_NOTE,
+            "filters": {
+                key: request.args.get(key, "")
+                for key in ("probe_name", "probe_type", "signal_color", "doctor", "reviewer")
+            },
+        },
+        "time_features": [
+            {"key": feature, "label": label} for feature, label in STAT_TIME_FEATURES
+        ],
+        "buckets": list(bucket_rows.values()),
+        "totals": totals,
+        "probes": {
+            "by_name": _distribution(name_counter),
+            "by_type": _distribution(type_counter),
+            "basis": "病例表 probe_name（模糊）/ probe_type（精确）字段",
+        },
+        "signals": signals,
+        "generated_at": _isoformat_utc(datetime.utcnow()),
+    }
+
+
+def _ratio_text(value):
+    try:
+        return "{:.2%}".format(float(value or 0))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _statistics_export_rows(data):
+    """统计结果摊平成「分区 / 项目 / 指标 / 数值 / 占比」长表，复用 P4 三格式生成器。"""
+    headers = ["分区", "项目", "指标", "数值", "占比"]
+    rows = [
+        ["概要", "统计时段", "开始（本地 UTC+8）", data["range"]["start_local"], ""],
+        ["概要", "统计时段", "结束（本地 UTC+8）", data["range"]["end_local"], ""],
+        ["概要", "统计时段", "粒度", data["range"]["granularity_label"], ""],
+        ["概要", "统计范围", "命中病例", data["scope"]["case_count"], ""],
+    ]
+    for feature, label in STAT_TIME_FEATURES:
+        rows.append(["时段量合计", label, "病例数", data["totals"][feature], ""])
+    for bucket in data["buckets"]:
+        for feature, label in STAT_TIME_FEATURES:
+            rows.append(["时段量", bucket["key"], label, bucket[feature], ""])
+    for item in data["probes"]["by_name"]:
+        rows.append(["探针分布(名称)", item["name"], "病例数", item["count"], _ratio_text(item["ratio"])])
+    for item in data["probes"]["by_type"]:
+        rows.append(["探针分布(类型)", item["name"], "病例数", item["count"], _ratio_text(item["ratio"])])
+    for key, label in STAT_SIGNAL_LABELS:
+        rows.append([
+            "信号分布", label, "信号点数", data["signals"][key],
+            _ratio_text(data["signals"]["ratio"][key]),
+        ])
+    rows.append(["信号分布", "合计", "信号点数", data["signals"]["total"], ""])
+    rows.append([
+        "信号分布", "覆盖情况", "已标注病例", data["signals"]["cases_with_annotation"], "",
+    ])
+    rows.append([
+        "信号分布", "覆盖情况", "未标注病例", data["signals"]["cases_without_annotation"], "",
+    ])
+    return headers, rows
+
+
+@app.route('/api/qptiff_statistics/summary', methods=['GET'])
+def qptiff_statistics_summary():
+    """统计报表（需求 1）：时段量 / 探针分布 / 信号颜色分布。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        return jsonify(_statistics_collect())
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route('/api/qptiff_statistics/export', methods=['GET'])
+def qptiff_statistics_export():
+    """导出统计报表；导出动作写一条审计。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    fmt = (request.args.get("format") or "csv").lower()
+    if fmt not in ("csv", "xlsx", "pdf"):
+        return jsonify({"error": "format 仅支持 csv / xlsx / pdf"}), 400
+    try:
+        data = _statistics_collect()
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    headers, rows = _statistics_export_rows(data)
+    stamp = _local_text(datetime.utcnow()).replace("-", "").replace(":", "").replace(" ", "_")
+    filename = "qptiff_statistics_{}".format(stamp)
+    range_text = "{} ~ {}（{}）".format(
+        data["range"]["start_local"], data["range"]["end_local"], data["range"]["granularity_label"]
+    )
+
+    if fmt == "csv":
+        payload = audit_export.build_csv(headers, rows)
+        mimetype = "text/csv; charset=utf-8"
+        download_name = filename + ".csv"
+    elif fmt == "xlsx":
+        payload = audit_export.build_xlsx(headers, rows, sheet_name="统计报表")
+        mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        download_name = filename + ".xlsx"
+    else:
+        payload = audit_export.build_pdf(
+            "统计报表导出",
+            [
+                "导出时间：{}（本地 UTC+8）".format(_local_text(datetime.utcnow())),
+                "导出人：{}（{}）".format(
+                    session.get("qptiff_username") or "", get_qptiff_session_role() or ""
+                ),
+                "统计时段：{}".format(range_text),
+                "命中病例：{} 例".format(data["scope"]["case_count"]),
+                "口径：{}".format(STAT_SCOPE_NOTE),
+            ],
+            headers,
+            rows,
+        )
+        mimetype = "application/pdf"
+        download_name = filename + ".pdf"
+
+    try:
+        _write_audit(
+            None,
+            "audit",
+            "audit_export",
+            target_type="statistics",
+            target_id=fmt,
+            after={
+                "format": fmt,
+                "rows": len(rows),
+                "case_count": data["scope"]["case_count"],
+                "range": data["range"],
+                "filters": data["scope"]["filters"],
+            },
+            summary="导出统计报表 {} 行（{}，命中 {} 例）".format(
+                len(rows), fmt.upper(), data["scope"]["case_count"]
+            ),
+            reason="统计报表导出",
+        )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.error(f"写统计导出记录失败: {exc}")
+
+    return send_file(
+        BytesIO(payload),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=download_name,
+    )
 
 
 if __name__ == '__main__':  
