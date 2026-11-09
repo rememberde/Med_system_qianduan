@@ -5,7 +5,7 @@ import hashlib
 import gzip
 import re
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from config import BaseConfig
 from werkzeug.security import generate_password_hash, check_password_hash  
@@ -56,6 +56,7 @@ from models_tables import (
     QptiffReportArchive,
 )
 import audit_annotation
+import audit_export
 from utils.image_processor import ImageProcessor
 from campus_proxy import register_campus_proxy_routes
 from campus_network import campus_proxies
@@ -3483,6 +3484,680 @@ def export_research_annotations(case_id):
     buffer.seek(0)
     return send_file(buffer, mimetype='application/zip', as_attachment=True,
                      download_name=f'case_{case_id}_research_annotations.zip')
+
+
+# ---------------------------------------------------------------------------
+# P4：审计查询、病例组合查询、导出与病例时间线
+# 设计见 docx/审计与查询统计方案-待审核.md §7.1
+# ---------------------------------------------------------------------------
+
+AUDIT_EXPORT_MAX_ROWS = 50000
+AUDIT_EXPORT_PDF_MAX_ROWS = 5000
+AUDIT_PAGE_SIZE_DEFAULT = 50
+AUDIT_PAGE_SIZE_MAX = 500
+
+AUDIT_CATEGORY_LABELS = {
+    "workflow": "工作流",
+    "annotation": "标注",
+    "signature": "签名",
+    "report": "报告",
+    "time": "时点",
+    "audit": "审计操作",
+}
+
+AUDIT_WORKFLOW_ACTION_LABELS = {
+    "case_create": "创建病例",
+    "case_assign_doctor": "指派检测医生",
+    "probe_update": "修改探针",
+    "case_assign_reviewer": "转交审核",
+    "case_reject_to_doctor": "审核退回",
+    "case_archive": "审核归档",
+}
+
+AUDIT_SIGNATURE_ACTION_LABELS = {
+    "signature_upload": "上传签名",
+    "signature_clear": "清空签名",
+    "signature_apply_pdf": "签名写入报告",
+}
+
+AUDIT_REPORT_ACTION_LABELS = {
+    "report_generate": "生成报告",
+    "report_download": "下载报告",
+    "report_integrity_mismatch": "报告完整性异常",
+}
+
+AUDIT_TIME_ACTION_LABELS = {
+    "time_confirm": "确认时点",
+    "time_correct": "更正时点",
+}
+
+AUDIT_ANNOTATION_ACTION_LABELS = {
+    "init": "首次保存基线",
+    "save": "标注保存",
+    "noop": "标注保存（无变更）",
+    "add": "新增",
+    "delete": "删除",
+    "modify": "修改",
+}
+
+AUDIT_TARGET_LABELS = {
+    "case": "病例",
+    "probe": "探针",
+    "region": "区域",
+    "cell": "细胞",
+    "signal": "信号",
+    "summary": "判读计数",
+    "annotation": "标注汇总",
+    "signature": "签名",
+    "report": "报告",
+    "time": "时点",
+    "audit": "审计",
+}
+
+CASE_TIME_FIELD_MAP = {
+    "created": QptiffWorkflowCaseTable.created_at,
+    "updated": QptiffWorkflowCaseTable.updated_at,
+    "submitted": QptiffWorkflowCaseTable.submitted_at,
+    "detected": QptiffWorkflowCaseTable.detected_at,
+    "report_submitted": QptiffWorkflowCaseTable.report_submitted_at,
+    "review_archived": QptiffWorkflowCaseTable.review_archived_at,
+}
+
+SIGNAL_COLOR_MAP = {
+    "red": QptiffCaseRegionStat.signal_red,
+    "green": QptiffCaseRegionStat.signal_green,
+    "yellow": QptiffCaseRegionStat.signal_yellow,
+}
+
+
+def _audit_action_label(category, action, target_type=None):
+    if category == "workflow":
+        return AUDIT_WORKFLOW_ACTION_LABELS.get(action, action)
+    if category == "signature":
+        return AUDIT_SIGNATURE_ACTION_LABELS.get(action, action)
+    if category == "report":
+        return AUDIT_REPORT_ACTION_LABELS.get(action, action)
+    if category == "time":
+        return AUDIT_TIME_ACTION_LABELS.get(action, action)
+    if category == "annotation":
+        label = AUDIT_ANNOTATION_ACTION_LABELS.get(action, action)
+        target = AUDIT_TARGET_LABELS.get(target_type or "", "")
+        if action in ("add", "delete", "modify") and target:
+            return "{}{}".format(label, target)
+        return label
+    return action
+
+
+def _parse_query_dt(value, end_of_day=False):
+    """解析查询时间参数。
+
+    支持 `YYYY-MM-DD`、`YYYY-MM-DDTHH:MM`、带时区的 ISO8601。
+    不带时区的时间按本地时间（UTC+8）解释，返回数据库使用的 naive UTC。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        if len(text) == 10 and text[4] == "-":
+            parsed = datetime.strptime(text, "%Y-%m-%d")
+            if end_of_day:
+                parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
+            parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+        else:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+    except ValueError:
+        raise ValueError("时间参数无法解析：{}".format(text))
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _query_int(name, default=None, minimum=None, maximum=None):
+    raw = request.args.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("参数 {} 必须是整数".format(name))
+    if minimum is not None and value < minimum:
+        value = minimum
+    if maximum is not None and value > maximum:
+        value = maximum
+    return value
+
+
+def _query_multi(name):
+    raw = request.args.get(name) or ""
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _paginate(query, serializer, default_size=AUDIT_PAGE_SIZE_DEFAULT):
+    page = _query_int("page", 1, 1)
+    page_size = _query_int("page_size", default_size, 1, AUDIT_PAGE_SIZE_MAX)
+    total = query.order_by(None).count()
+    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "items": [serializer(row) for row in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": (total + page_size - 1) // page_size if page_size else 0,
+    }
+
+
+def _local_text(value):
+    if not value:
+        return ""
+    return (value + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _audit_row_dict(row, with_detail=False):
+    data = {
+        "audit_id": row.audit_id,
+        "case_id": row.case_id,
+        "pathology_no": row.pathology_no or "",
+        "category": row.category or "",
+        "category_label": AUDIT_CATEGORY_LABELS.get(row.category or "", row.category or ""),
+        "action": row.action or "",
+        "action_label": _audit_action_label(row.category, row.action, row.target_type),
+        "target_type": row.target_type or "",
+        "target_type_label": AUDIT_TARGET_LABELS.get(row.target_type or "", row.target_type or ""),
+        "target_id": row.target_id or "",
+        "summary": row.change_summary or "",
+        "reason": row.reason or "",
+        "operator": row.operator_username or "",
+        "operator_user_id": row.operator_user_id,
+        "operator_role": row.operator_role or "",
+        "occurred_at": _isoformat_utc(row.occurred_at),
+        "occurred_at_local": _local_text(row.occurred_at),
+        "software_version": row.software_version or "",
+        "model_version": row.model_version or "",
+        "actor_ip": row.actor_ip or "",
+        "source": row.source or "live",
+        "batch_id": row.batch_id or "",
+    }
+    if with_detail:
+        data["recorded_at"] = _isoformat_utc(row.recorded_at)
+        data["before_raw"] = row.before_json
+        data["after_raw"] = row.after_json
+        data["before"] = json.loads(row.before_json) if row.before_json else None
+        data["after"] = json.loads(row.after_json) if row.after_json else None
+    return data
+
+
+def _apply_audit_filters(query):
+    """把请求参数套到审计查询上；非管理员强制只看自己的操作与自己经手的病例。"""
+    role_code = get_qptiff_session_role()
+    username = session.get("qptiff_username") or ""
+    if role_code != "admin":
+        query = query.filter(QptiffAuditLog.operator_username == username)
+        permitted_ids = [
+            row[0] for row in
+            _workflow_case_query_for_current_user()
+            .with_entities(QptiffWorkflowCaseTable.case_id).all()
+        ]
+        query = query.filter(QptiffAuditLog.case_id.in_(permitted_ids or [0]))
+
+    case_id = _query_int("case_id")
+    if case_id:
+        query = query.filter(QptiffAuditLog.case_id == case_id)
+
+    pathology_no = (request.args.get("pathology_no") or "").strip()
+    if pathology_no:
+        query = query.filter(QptiffAuditLog.pathology_no.like("%{}%".format(pathology_no)))
+
+    operator = (request.args.get("operator") or "").strip()
+    if operator:
+        query = query.filter(QptiffAuditLog.operator_username.like("%{}%".format(operator)))
+
+    role_filter = (request.args.get("role") or "").strip()
+    if role_filter:
+        query = query.filter(QptiffAuditLog.operator_role == role_filter)
+
+    categories = _query_multi("category")
+    if categories:
+        query = query.filter(QptiffAuditLog.category.in_(categories))
+
+    actions = _query_multi("action")
+    if actions:
+        query = query.filter(QptiffAuditLog.action.in_(actions))
+
+    target_type = (request.args.get("target_type") or "").strip()
+    if target_type:
+        query = query.filter(QptiffAuditLog.target_type == target_type)
+
+    target_id = (request.args.get("target_id") or "").strip()
+    if target_id:
+        query = query.filter(QptiffAuditLog.target_id.like("%{}%".format(target_id)))
+
+    source = (request.args.get("source") or "").strip()
+    if source:
+        query = query.filter(QptiffAuditLog.source == source)
+
+    keyword = (request.args.get("q") or "").strip()
+    if keyword:
+        like = "%{}%".format(keyword)
+        query = query.filter(
+            db.or_(
+                QptiffAuditLog.change_summary.like(like),
+                QptiffAuditLog.reason.like(like),
+                QptiffAuditLog.pathology_no.like(like),
+                QptiffAuditLog.target_id.like(like),
+            )
+        )
+
+    start = _parse_query_dt(request.args.get("start"))
+    end = _parse_query_dt(request.args.get("end"), end_of_day=True)
+    if start:
+        query = query.filter(QptiffAuditLog.occurred_at >= start)
+    if end:
+        query = query.filter(QptiffAuditLog.occurred_at <= end)
+    return query
+
+
+def _apply_audit_sort(query):
+    sort = (request.args.get("sort") or "occurred_at:desc").lower()
+    field, _, direction = sort.partition(":")
+    column_map = {
+        "occurred_at": QptiffAuditLog.occurred_at,
+        "recorded_at": QptiffAuditLog.recorded_at,
+        "audit_id": QptiffAuditLog.audit_id,
+    }
+    column = column_map.get(field, QptiffAuditLog.occurred_at)
+    if direction == "asc":
+        return query.order_by(column.asc(), QptiffAuditLog.audit_id.asc())
+    return query.order_by(column.desc(), QptiffAuditLog.audit_id.desc())
+
+
+def _apply_case_filters(query):
+    """病例组合查询：时段、探针、信号颜色、人员、状态、编号。"""
+    pathology_no = (request.args.get("pathology_no") or "").strip()
+    if pathology_no:
+        query = query.filter(QptiffWorkflowCaseTable.pathology_no.like("%{}%".format(pathology_no)))
+
+    patient_name = (request.args.get("patient_name") or "").strip()
+    if patient_name:
+        query = query.filter(QptiffWorkflowCaseTable.patient_name.like("%{}%".format(patient_name)))
+
+    probe_name = (request.args.get("probe_name") or "").strip()
+    if probe_name:
+        query = query.filter(QptiffWorkflowCaseTable.probe_name.like("%{}%".format(probe_name)))
+
+    probe_type = (request.args.get("probe_type") or "").strip()
+    if probe_type:
+        query = query.filter(QptiffWorkflowCaseTable.probe_type == probe_type)
+
+    statuses = _query_multi("status")
+    if statuses:
+        query = query.filter(QptiffWorkflowCaseTable.status.in_(statuses))
+
+    for key, column in (
+        ("submitter", QptiffWorkflowCaseTable.submitter_username),
+        ("doctor", QptiffWorkflowCaseTable.assigned_doctor_username),
+        ("reviewer", QptiffWorkflowCaseTable.assigned_reviewer_username),
+    ):
+        value = (request.args.get(key) or "").strip()
+        if value:
+            query = query.filter(column == value)
+
+    start = _parse_query_dt(request.args.get("start"))
+    end = _parse_query_dt(request.args.get("end"), end_of_day=True)
+    time_field = (request.args.get("time_field") or "created").strip()
+    column = CASE_TIME_FIELD_MAP.get(time_field)
+    if column is None:
+        raise ValueError("time_field 仅支持：{}".format("、".join(CASE_TIME_FIELD_MAP)))
+    if start:
+        query = query.filter(column >= start)
+    if end:
+        query = query.filter(column <= end)
+
+    signal_color = (request.args.get("signal_color") or "").strip()
+    if signal_color:
+        column = SIGNAL_COLOR_MAP.get(signal_color)
+        if column is None:
+            raise ValueError("signal_color 仅支持 red / green / yellow")
+        latest_versions = (
+            db.session.query(
+                QptiffAnnotationSnapshot.case_id.label("case_id"),
+                db.func.max(QptiffAnnotationSnapshot.version).label("version"),
+            )
+            .group_by(QptiffAnnotationSnapshot.case_id)
+            .subquery()
+        )
+        matched = (
+            db.session.query(QptiffCaseRegionStat.case_id)
+            .join(
+                latest_versions,
+                db.and_(
+                    QptiffCaseRegionStat.case_id == latest_versions.c.case_id,
+                    QptiffCaseRegionStat.snapshot_version == latest_versions.c.version,
+                ),
+            )
+            .filter(column > 0)
+            .distinct()
+            .subquery()
+        )
+        query = query.filter(
+            QptiffWorkflowCaseTable.case_id.in_(db.session.query(matched.c.case_id))
+        )
+    return query
+
+
+def _audit_export_rows(query):
+    headers = [
+        "时间(本地 UTC+8)", "时间(UTC)", "病例ID", "病例编号", "探针",
+        "类别", "动作", "对象类型", "对象标识", "摘要", "原因",
+        "操作人", "角色", "IP", "软件版本", "模型版本", "来源",
+    ]
+    rows = []
+    for row in query.all():
+        rows.append([
+            _local_text(row.occurred_at),
+            row.occurred_at.strftime("%Y-%m-%d %H:%M:%S") if row.occurred_at else "",
+            row.case_id,
+            row.pathology_no or "",
+            _probe_from_payload(row),
+            AUDIT_CATEGORY_LABELS.get(row.category or "", row.category or ""),
+            _audit_action_label(row.category, row.action, row.target_type),
+            AUDIT_TARGET_LABELS.get(row.target_type or "", row.target_type or ""),
+            row.target_id or "",
+            row.change_summary or "",
+            (row.reason or "").replace("\n", " "),
+            row.operator_username or "",
+            row.operator_role or "",
+            row.actor_ip or "",
+            row.software_version or "",
+            row.model_version or "",
+            "迁移" if (row.source or "") == "migrated" else "实时",
+        ])
+    return headers, rows
+
+
+def _probe_from_payload(row):
+    """探针名存在审计前后值 JSON 里（审核表没有独立探针列）。"""
+    for raw in (row.after_json, row.before_json):
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            continue
+        if isinstance(payload, dict) and payload.get("probe_name"):
+            return payload["probe_name"]
+    return ""
+
+
+@app.route('/api/qptiff_workflow/cases/query', methods=['GET'])
+def qptiff_workflow_cases_query():
+    """病例组合查询（需求 1）：时段 / 探针 / 信号颜色 / 人员 / 状态。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        query = _apply_case_filters(_workflow_case_query_for_current_user())
+        sort = (request.args.get("sort") or "case_id:desc").lower()
+        ascending = sort.endswith(":asc")
+        query = query.order_by(
+            QptiffWorkflowCaseTable.case_id.asc() if ascending else QptiffWorkflowCaseTable.case_id.desc()
+        )
+        result = _paginate(query, _serialize_workflow_case)
+        result["filters"] = {
+            key: request.args.get(key, "")
+            for key in ("start", "end", "time_field", "probe_name", "probe_type",
+                        "signal_color", "doctor", "reviewer", "submitter", "status", "pathology_no")
+        }
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route('/api/qptiff_audit/logs', methods=['GET'])
+def qptiff_audit_logs():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    try:
+        query = _apply_audit_sort(_apply_audit_filters(QptiffAuditLog.query))
+        return jsonify(_paginate(query, _audit_row_dict))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route('/api/qptiff_audit/logs/<int:audit_id>', methods=['GET'])
+def qptiff_audit_log_detail(audit_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    row = QptiffAuditLog.query.get(audit_id)
+    if row is None:
+        return jsonify({"error": "审计记录不存在"}), 404
+    if get_qptiff_session_role() != "admin":
+        permitted_ids = [
+            item[0] for item in
+            _workflow_case_query_for_current_user()
+            .with_entities(QptiffWorkflowCaseTable.case_id).all()
+        ]
+        if row.operator_username != (session.get("qptiff_username") or "") or row.case_id not in (permitted_ids or [0]):
+            return jsonify({"error": "无权查看该审计记录"}), 403
+    return jsonify(_audit_row_dict(row, with_detail=True))
+
+
+@app.route('/api/qptiff_audit/filters', methods=['GET'])
+def qptiff_audit_filters():
+    """筛选下拉的可选值。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    base = _apply_audit_filters(QptiffAuditLog.query)
+    sub = base.with_entities(
+        QptiffAuditLog.category, QptiffAuditLog.action, QptiffAuditLog.target_type,
+        QptiffAuditLog.operator_username, QptiffAuditLog.operator_role,
+    ).distinct().limit(5000).all()
+    categories, actions, targets, operators, roles = set(), set(), set(), set(), set()
+    for category, action, target_type, operator, role in sub:
+        if category:
+            categories.add(category)
+        if action:
+            actions.add(action)
+        if target_type:
+            targets.add(target_type)
+        if operator:
+            operators.add(operator)
+        if role:
+            roles.add(role)
+    probe_types = [
+        row[0] for row in
+        db.session.query(QptiffWorkflowCaseTable.probe_type).distinct().all() if row[0]
+    ]
+    action_labels = {}
+    for category in categories:
+        for action in actions:
+            label = _audit_action_label(category, action, None)
+            if label != action:
+                action_labels.setdefault(action, label)
+    return jsonify({
+        "categories": [
+            {"value": key, "label": label}
+            for key, label in AUDIT_CATEGORY_LABELS.items() if key in categories
+        ],
+        "actions": [
+            {"value": key, "label": action_labels.get(key, key)} for key in sorted(actions)
+        ],
+        "target_types": [
+            {"value": key, "label": AUDIT_TARGET_LABELS.get(key, key)} for key in sorted(targets)
+        ],
+        "operators": sorted(operators),
+        "roles": sorted(roles),
+        "probe_types": sorted(probe_types),
+    })
+
+
+@app.route('/api/qptiff_audit/logs/export', methods=['GET'])
+def qptiff_audit_export():
+    """导出审计查询结果；导出动作本身也写一条审计。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    fmt = (request.args.get("format") or "csv").lower()
+    if fmt not in ("csv", "xlsx", "pdf"):
+        return jsonify({"error": "format 仅支持 csv / xlsx / pdf"}), 400
+    try:
+        query = _apply_audit_sort(_apply_audit_filters(QptiffAuditLog.query))
+        total = query.count()
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    limit = AUDIT_EXPORT_PDF_MAX_ROWS if fmt == "pdf" else AUDIT_EXPORT_MAX_ROWS
+    if total == 0:
+        return jsonify({"error": "当前条件没有可导出的记录"}), 404
+    if total > limit:
+        return jsonify({
+            "error": "命中 {} 条，超过 {} 导出的上限 {} 条，请缩小时间范围或增加筛选条件".format(
+                total, fmt.upper(), limit
+            )
+        }), 400
+
+    headers, rows = _audit_export_rows(query)
+    stamp = _local_text(datetime.utcnow()).replace("-", "").replace(":", "").replace(" ", "_")
+    filename = "audit_logs_{}".format(stamp)
+
+    if fmt == "csv":
+        payload = audit_export.build_csv(headers, rows)
+        mimetype = "text/csv; charset=utf-8"
+        download_name = filename + ".csv"
+    elif fmt == "xlsx":
+        payload = audit_export.build_xlsx(headers, rows, sheet_name="审计日志")
+        mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        download_name = filename + ".xlsx"
+    else:
+        payload = audit_export.build_pdf(
+            "审计日志导出",
+            [
+                "导出时间：{}（本地 UTC+8）".format(_local_text(datetime.utcnow())),
+                "导出人：{}（{}）".format(session.get("qptiff_username") or "", get_qptiff_session_role() or ""),
+                "筛选条件：{}".format(request.query_string.decode("utf-8") or "无"),
+                "记录数：{}".format(len(rows)),
+            ],
+            headers,
+            rows,
+        )
+        mimetype = "application/pdf"
+        download_name = filename + ".pdf"
+
+    try:
+        _write_audit(
+            None,
+            "audit",
+            "audit_export",
+            target_type="audit",
+            target_id=fmt,
+            after={
+                "format": fmt,
+                "rows": len(rows),
+                "filters": request.args.to_dict(flat=True),
+            },
+            summary="导出审计日志 {} 条（{}）".format(len(rows), fmt.upper()),
+            reason="审计查询导出",
+        )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.error(f"写审计导出记录失败: {exc}")
+
+    return send_file(
+        BytesIO(payload),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=download_name,
+    )
+
+
+@app.route('/api/qptiff_audit/cases/<int:case_id>/timeline', methods=['GET'])
+def qptiff_case_timeline(case_id):
+    """病例全生命周期：四个时点、关键审计、报告归档哈希、最新标注快照。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在或无权查看"}), 404
+
+    events = (
+        QptiffCaseTimeEvent.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffCaseTimeEvent.event_at.asc(), QptiffCaseTimeEvent.event_id.asc())
+        .all()
+    )
+    archives = (
+        QptiffReportArchive.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffReportArchive.archived_at.asc(), QptiffReportArchive.id.asc())
+        .all()
+    )
+    logs = (
+        QptiffAuditLog.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffAuditLog.audit_id.desc())
+        .limit(1000)
+        .all()
+    )
+    snapshot = (
+        QptiffAnnotationSnapshot.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffAnnotationSnapshot.version.desc())
+        .first()
+    )
+
+    latest_archive = archives[-1] if archives else None
+    current_sha = None
+    if case_row.workflow_pdf_path:
+        abs_path = os.path.join(app.root_path, case_row.workflow_pdf_path.lstrip("/"))
+        if not os.path.isfile(abs_path):
+            abs_path = case_row.workflow_pdf_path
+        current_sha = _file_sha256(abs_path)
+
+    return jsonify({
+        "case": _serialize_workflow_case(case_row),
+        "time_events": [
+            {
+                "event_id": event.event_id,
+                "time_type": event.time_type,
+                "time_label": TIME_TYPE_LABELS.get(event.time_type, event.time_type),
+                "event_kind": event.event_kind,
+                "event_at": _isoformat_utc(event.event_at),
+                "event_at_local": _local_text(event.event_at),
+                "reason": event.reason or "",
+                "supersedes_event_id": event.supersedes_event_id,
+                "operator": event.operator_username or "",
+            }
+            for event in events
+        ],
+        "report_archives": [
+            {
+                "id": archive.id,
+                "pdf_sha256": archive.pdf_sha256,
+                "file_size": archive.file_size,
+                "archived_at": _isoformat_utc(archive.archived_at),
+                "archived_at_local": _local_text(archive.archived_at),
+                "archived_by": archive.archived_by or "",
+                "audit_id": archive.audit_id,
+                "is_final": archive.is_final,
+            }
+            for archive in archives
+        ],
+        "report_integrity": {
+            "current_sha256": current_sha,
+            "archived_sha256": latest_archive.pdf_sha256 if latest_archive else None,
+            "match": bool(latest_archive and current_sha and current_sha == latest_archive.pdf_sha256),
+        },
+        "annotation_snapshot": None if snapshot is None else {
+            "version": snapshot.version,
+            "region_count": snapshot.region_count,
+            "cell_count": snapshot.cell_count,
+            "signal_count": snapshot.signal_count,
+            "created_by": snapshot.created_by or "",
+            "created_at": _isoformat_utc(snapshot.created_at),
+            "audit_batch_id": snapshot.audit_batch_id,
+        },
+        "audit": [_audit_row_dict(row) for row in logs],
+    })
 
 
 if __name__ == '__main__':  

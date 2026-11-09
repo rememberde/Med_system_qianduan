@@ -988,12 +988,16 @@ async function renderAdmin(role) {
             <div class="task-card">
                 <div class="section-title">
                     <div><h3>注册审核</h3></div>
-                    <button type="button" data-refresh-awaits>刷新</button>
+                    <div class="actions">
+                        <button type="button" data-open-audit>审计查询</button>
+                        <button type="button" data-refresh-awaits>刷新</button>
+                    </div>
                 </div>
                 <div id="awaitList" class="await-list">正在加载...</div>
             </div>
         </section>
     `;
+    view.querySelector('[data-open-audit]').addEventListener('click', () => setRoute('audit'));
     view.querySelector('[data-refresh-awaits]').addEventListener('click', loadAwaitList);
     await loadAwaitList();
 }
@@ -1743,6 +1747,244 @@ function inferFieldsFromFileName(fileName) {
     };
 }
 
+const AUDIT_PAGE_SIZE = 30;
+const auditPageState = { page: 1, pages: 0, total: 0 };
+
+function auditDateTimeToIso(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toISOString();
+}
+
+function auditFilterValues() {
+    const read = (id) => (document.getElementById(id)?.value || '').trim();
+    return {
+        case_id: read('auditCaseId'),
+        pathology_no: read('auditPathologyNo'),
+        operator: read('auditOperator'),
+        category: read('auditCategory'),
+        action: read('auditAction'),
+        target_type: read('auditTargetType'),
+        q: read('auditKeyword'),
+        start: auditDateTimeToIso(read('auditStart')),
+        end: auditDateTimeToIso(read('auditEnd')),
+    };
+}
+
+function auditQueryParams(extra = {}) {
+    const params = new URLSearchParams();
+    const merged = { ...auditFilterValues(), page: String(auditPageState.page), page_size: String(AUDIT_PAGE_SIZE), ...extra };
+    Object.entries(merged).forEach(([key, value]) => {
+        if (value) params.set(key, value);
+    });
+    return params;
+}
+
+async function renderAuditLogPage() {
+    if (!ensureLogin()) return;
+    const operators = await loadAuditFilterOptions();
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(roles.admin)}
+            <div class="task-card">
+                <div class="section-title">
+                    <div>
+                        <h3>审计查询</h3>
+                        <p class="muted">按病例、人员、时间、动作组合查询；审计记录只追加，不可修改或删除。</p>
+                    </div>
+                    <div class="actions">
+                        <button type="button" data-back-admin>返回管理台</button>
+                    </div>
+                </div>
+                <div class="audit-filters">
+                    <label>病例ID<input id="auditCaseId" type="number" min="1" placeholder="如 12"></label>
+                    <label>病例编号<input id="auditPathologyNo" type="text" placeholder="支持模糊"></label>
+                    <label>操作人<input id="auditOperator" type="text" placeholder="支持模糊"></label>
+                    <label>类别<select id="auditCategory"><option value="">全部</option>${
+                        (operators.categories || []).map((item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join('')
+                    }</select></label>
+                    <label>动作<input id="auditAction" type="text" placeholder="如 cell_add / case_archive"></label>
+                    <label>对象类型<select id="auditTargetType"><option value="">全部</option>${
+                        (operators.target_types || []).map((item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join('')
+                    }</select></label>
+                    <label>开始时间<input id="auditStart" type="datetime-local"></label>
+                    <label>结束时间<input id="auditEnd" type="datetime-local"></label>
+                    <label>关键字<input id="auditKeyword" type="text" placeholder="摘要 / 原因 / 编号"></label>
+                    <div class="audit-filter-actions">
+                        <button class="primary" type="button" data-audit-search>查询</button>
+                        <button type="button" data-audit-reset>重置</button>
+                    </div>
+                </div>
+                <div class="section-title audit-result-head">
+                    <div id="auditSummary" class="muted">正在加载…</div>
+                    <div class="actions">
+                        <button type="button" data-audit-export="csv">导出 CSV</button>
+                        <button type="button" data-audit-export="xlsx">导出 Excel</button>
+                        <button type="button" data-audit-export="pdf">导出 PDF</button>
+                    </div>
+                </div>
+                <div id="auditList" class="audit-table-wrap">正在加载…</div>
+                <div class="audit-pager">
+                    <button type="button" data-audit-page="prev">上一页</button>
+                    <span id="auditPageInfo" class="muted"></span>
+                    <button type="button" data-audit-page="next">下一页</button>
+                </div>
+            </div>
+        </section>
+    `;
+
+    view.querySelector('[data-back-admin]').addEventListener('click', () => setRoute('admin'));
+    view.querySelector('[data-audit-search]').addEventListener('click', () => {
+        auditPageState.page = 1;
+        loadAuditLogs();
+    });
+    view.querySelector('[data-audit-reset]').addEventListener('click', () => {
+        ['auditCaseId', 'auditPathologyNo', 'auditOperator', 'auditAction', 'auditKeyword', 'auditStart', 'auditEnd']
+            .forEach((id) => { const node = document.getElementById(id); if (node) node.value = ''; });
+        ['auditCategory', 'auditTargetType'].forEach((id) => { const node = document.getElementById(id); if (node) node.value = ''; });
+        auditPageState.page = 1;
+        loadAuditLogs();
+    });
+    view.querySelectorAll('[data-audit-export]').forEach((button) => {
+        button.addEventListener('click', async () => {
+            if (!auditPageState.total) {
+                alert('当前条件没有可导出的记录');
+                return;
+            }
+            const format = button.dataset.auditExport;
+            const params = auditQueryParams({ format });
+            button.disabled = true;
+            try {
+                const response = await fetch(`/api/qptiff_audit/logs/export?${params.toString()}`, { credentials: 'same-origin' });
+                if (!response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    alert(data.error || '导出失败');
+                    return;
+                }
+                const disposition = response.headers.get('Content-Disposition') || '';
+                const matched = disposition.match(/filename=([^;]+)/i);
+                const filename = matched ? matched[1].trim().replace(/^"|"$/g, '') : `audit_logs.${format}`;
+                const blob = await response.blob();
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+            } catch (error) {
+                alert(error.message || '导出失败');
+            } finally {
+                button.disabled = false;
+            }
+        });
+    });
+    view.querySelectorAll('[data-audit-page]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const delta = button.dataset.auditPage === 'next' ? 1 : -1;
+            const next = auditPageState.page + delta;
+            if (next < 1 || (auditPageState.pages && next > auditPageState.pages)) return;
+            auditPageState.page = next;
+            loadAuditLogs();
+        });
+    });
+    view.querySelectorAll('.audit-filters input').forEach((input) => {
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                auditPageState.page = 1;
+                loadAuditLogs();
+            }
+        });
+    });
+
+    await loadAuditLogs();
+}
+
+async function loadAuditFilterOptions() {
+    try {
+        return await apiFetch('/api/qptiff_audit/filters');
+    } catch (error) {
+        return {};
+    }
+}
+
+async function loadAuditLogs() {
+    const list = document.getElementById('auditList');
+    const summary = document.getElementById('auditSummary');
+    const pageInfo = document.getElementById('auditPageInfo');
+    if (!list) return;
+    list.innerHTML = '<div class="empty-state">正在加载…</div>';
+    try {
+        const data = await apiFetch(`/api/qptiff_audit/logs?${auditQueryParams().toString()}`);
+        auditPageState.pages = data.pages;
+        auditPageState.total = data.total;
+        summary.textContent = data.total
+            ? `共 ${data.total} 条，当前第 ${data.page} / ${data.pages} 页`
+            : '没有符合条件的记录';
+        pageInfo.textContent = data.total ? `第 ${data.page} / ${data.pages} 页` : '';
+        if (!data.items.length) {
+            list.innerHTML = '<div class="empty-state">没有符合条件的审计记录。</div>';
+            return;
+        }
+        list.innerHTML = `
+            <table class="audit-table">
+                <thead>
+                    <tr>
+                        <th>时间</th><th>病例</th><th>类别 / 动作</th><th>对象</th><th>摘要</th><th>操作人</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${data.items.map((row) => `
+                        <tr class="audit-row" data-audit-row="${row.audit_id}">
+                            <td class="nowrap">${escapeHtml(formatChinaTime(row.occurred_at))}</td>
+                            <td class="nowrap">#${row.case_id}${row.pathology_no ? `<div class="muted">${escapeHtml(row.pathology_no)}</div>` : ''}</td>
+                            <td class="nowrap">${escapeHtml(row.category_label)} / ${escapeHtml(row.action_label)}</td>
+                            <td>${escapeHtml(row.target_type_label)}${row.target_id ? `<div class="muted">${escapeHtml(row.target_id)}</div>` : ''}</td>
+                            <td>${escapeHtml(row.summary)}${row.reason ? `<div class="muted">原因：${escapeHtml(row.reason)}</div>` : ''}</td>
+                            <td class="nowrap">${escapeHtml(row.operator)}<div class="muted">${escapeHtml(row.operator_role)} · ${escapeHtml(row.software_version)}</div></td>
+                        </tr>
+                        <tr class="audit-detail hidden" data-audit-detail="${row.audit_id}"><td colspan="6"></td></tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+        list.querySelectorAll('[data-audit-row]').forEach((row) => {
+            row.addEventListener('click', () => toggleAuditDetail(row.dataset.auditRow));
+        });
+    } catch (error) {
+        summary.textContent = '';
+        list.innerHTML = `<div class="recognize-status warning">${escapeHtml(error.message)}</div>`;
+    }
+}
+
+async function toggleAuditDetail(auditId) {
+    const row = view.querySelector(`[data-audit-detail="${auditId}"]`);
+    if (!row) return;
+    if (!row.classList.contains('hidden')) {
+        row.classList.add('hidden');
+        return;
+    }
+    const cell = row.querySelector('td');
+    cell.innerHTML = '<div class="muted">正在加载前后值…</div>';
+    row.classList.remove('hidden');
+    try {
+        const detail = await apiFetch(`/api/qptiff_audit/logs/${encodeURIComponent(auditId)}`);
+        const renderJson = (value) => (value === null || value === undefined || value === '')
+            ? '<span class="muted">（无）</span>'
+            : `<pre>${escapeHtml(typeof value === 'string' ? value : JSON.stringify(value, null, 2))}</pre>`;
+        cell.innerHTML = `
+            <div class="audit-detail-grid">
+                <div><strong>修改前</strong>${renderJson(detail.before)}</div>
+                <div><strong>修改后</strong>${renderJson(detail.after)}</div>
+            </div>
+            <p class="muted">记录时间：${escapeHtml(formatChinaTime(detail.occurred_at))} · 入库：${escapeHtml(formatChinaTime(detail.recorded_at))} · IP：${escapeHtml(detail.actor_ip || '—')} · 批次：${escapeHtml(detail.batch_id || '—')} · 来源：${escapeHtml(detail.source === 'migrated' ? '迁移' : '实时')}</p>
+        `;
+    } catch (error) {
+        cell.innerHTML = `<div class="recognize-status warning">${escapeHtml(error.message)}</div>`;
+    }
+}
+
 async function render() {
     await loadCurrentUser();
     const route = getRoute();
@@ -1756,7 +1998,8 @@ async function render() {
         return;
     }
     const userRoute = currentUser?.role || 'login';
-    if (route !== userRoute && route !== 'login') {
+    const isAdminAudit = routeInfo.name === 'audit' && currentUser?.role === 'admin';
+    if (route !== userRoute && route !== 'login' && !isAdminAudit) {
         if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
             await renderReviewerCase(routeInfo.caseId);
             return;
@@ -1769,7 +2012,10 @@ async function render() {
     else if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
         await renderReviewerCase(routeInfo.caseId);
     } else if (userRoute === 'reviewer') renderReviewer(roles.reviewer);
-    else if (userRoute === 'admin') await renderAdmin(roles.admin);
+    else if (userRoute === 'admin') {
+        if (routeInfo.name === 'audit') await renderAuditLogPage();
+        else await renderAdmin(roles.admin);
+    }
     else renderLogin();
 }
 
