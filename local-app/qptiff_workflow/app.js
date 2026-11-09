@@ -1818,6 +1818,7 @@ async function renderAuditLogPage() {
                         <button type="button" data-audit-reset>重置</button>
                     </div>
                 </div>
+                <div class="recognize-status warning">存量历史只迁移了状态节点（转交审核 / 重新提交审核 / 审核退回 / 审核通过），来源标记为「迁移」；2026-11-09 之前的标注变更、探针修改等操作不在审计内。</div>
                 <div class="section-title audit-result-head">
                     <div id="auditSummary" class="muted">正在加载…</div>
                     <div class="actions">
