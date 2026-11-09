@@ -92,6 +92,16 @@ services:
 
       MICROSERVICE_TIMEOUT: ${MICROSERVICE_TIMEOUT:-900}
 
+      # 审计必填的版本信息（方案 §5.3）。APP_VERSION/GIT_COMMIT 构建时注入，
+      # MODEL_VERSION/MODEL_CHECKSUM 由部署方写入 .env；缺失时审计记 unknown 并在查询页提示。
+      APP_VERSION: ${APP_VERSION:-dev}
+
+      GIT_COMMIT: ${GIT_COMMIT:-}
+
+      MODEL_VERSION: ${MODEL_VERSION:-}
+
+      MODEL_CHECKSUM: ${MODEL_CHECKSUM:-}
+
       CAMPUS_SOCKS_PROXY_URL: ${CAMPUS_SOCKS_PROXY_URL:-socks5://easyconnect_cell:1080}
 
       MODELSCOPE_ACCESS_TOKEN: ${MODELSCOPE_ACCESS_TOKEN:-}

@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, jsonify , redirect, url_for, session, send_file
 import os  
 import json   
+import hashlib
 import re
 import base64
 from datetime import datetime, timezone
@@ -487,6 +488,308 @@ def _append_case_history(case_row, actor_username, action, note=""):
     case_row.history_json = json.dumps(history, ensure_ascii=False)
 
 
+# ---------------------------------------------------------------------------
+# 审计与查询统计 P2：审计写入 / 时点事件
+# 设计见 docx/审计与查询统计方案-待审核.md §3.4、§4、§5.3
+# ---------------------------------------------------------------------------
+
+APP_VERSION = (os.environ.get("APP_VERSION") or "").strip() or "dev"
+APP_GIT_COMMIT = (os.environ.get("GIT_COMMIT") or "").strip()
+DEFAULT_MODEL_VERSION = (os.environ.get("MODEL_VERSION") or "").strip()
+DEFAULT_MODEL_CHECKSUM = (os.environ.get("MODEL_CHECKSUM") or "").strip()
+
+# 单条审计前后值上限；超限只保留哈希与长度，避免大几何撑爆审计表
+AUDIT_JSON_MAX_CHARS = 20000
+
+TIME_TYPE_LABELS = {
+    "submit": "送检",
+    "detect": "检测完成",
+    "report_submit": "提交报告",
+    "review_archive": "审核归档",
+}
+
+CASE_TIME_COLUMNS = {
+    "submit": "submitted_at",
+    "detect": "detected_at",
+    "report_submit": "report_submitted_at",
+    "review_archive": "review_archived_at",
+}
+
+# 只有归档后的正式报告下载才计入 report_download（方案 §2 第 21 条）
+REPORT_DOWNLOAD_AUDITED_STATUS = "reviewed"
+
+
+def _software_version():
+    """软件版本：构建时注入 APP_VERSION / GIT_COMMIT，缺省 dev。"""
+    version = APP_VERSION
+    if APP_GIT_COMMIT and APP_GIT_COMMIT.lower() not in {"unknown", "dev"}:
+        version = "{}+{}".format(APP_VERSION, APP_GIT_COMMIT)
+    return version[:64]
+
+
+def _request_actor_ip():
+    forwarded = request.headers.get("X-Forwarded-For") or ""
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    return (request.headers.get("X-Real-IP") or request.remote_addr or "")[:64]
+
+
+def _audit_actor_snapshot():
+    """操作人快照：用户名、user_id、角色、IP、UA。
+
+    角色取操作当时的库内值，人员后续改角色不会污染历史记录的语义。
+    """
+    username = session.get("qptiff_username") or session.get("username") or ""
+    role_code = get_qptiff_session_role() or (session.get("role") or "")
+    user_id = None
+    if username:
+        row = QptiffUserTable.query.filter_by(username=username).first()
+        if row:
+            user_id = row.user_id
+            role_code = row.role_code or role_code
+    return {
+        "username": username,
+        "user_id": user_id,
+        "role": role_code or "",
+        "ip": _request_actor_ip(),
+        "user_agent": (request.headers.get("User-Agent") or "")[:256],
+    }
+
+
+def _audit_json(payload):
+    """序列化审计前后值；超过上限时降级为哈希摘要。"""
+    if payload is None:
+        return None
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:
+        raw = json.dumps({"_repr": str(payload)}, ensure_ascii=False)
+    if len(raw) > AUDIT_JSON_MAX_CHARS:
+        return json.dumps(
+            {
+                "_truncated": True,
+                "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                "chars": len(raw),
+            },
+            ensure_ascii=False,
+        )
+    return raw
+
+
+def _write_audit(case_row, category, action, target_type=None, target_id=None,
+                 before=None, after=None, summary="", reason="",
+                 occurred_at=None, batch_id=None, actor=None, source="live",
+                 model_version=None, model_checksum=None):
+    """写一条审计记录（只 INSERT）。
+
+    审计与业务操作共用同一事务：flush 失败会抛出异常，调用方事务回滚，
+    从而保证「没有审计记录的操作不会真正落库」。
+    """
+    actor = actor or _audit_actor_snapshot()
+    now = datetime.utcnow()
+    row = QptiffAuditLog(
+        case_id=int(case_row.case_id) if case_row is not None and case_row.case_id else 0,
+        pathology_no=((getattr(case_row, "pathology_no", None) or "")[:128] or None),
+        category=(category or "")[:32],
+        action=(action or "")[:64],
+        target_type=((target_type or "")[:32] or None),
+        target_id=(str(target_id)[:128] if target_id is not None else None),
+        before_json=_audit_json(before),
+        after_json=_audit_json(after),
+        change_summary=((summary or "")[:512] or None),
+        reason=(reason or None),
+        operator_username=((actor.get("username") or "system")[:45]),
+        operator_user_id=actor.get("user_id"),
+        operator_role=((actor.get("role") or "")[:32] or None),
+        actor_ip=actor.get("ip"),
+        user_agent=actor.get("user_agent"),
+        software_version=_software_version(),
+        model_version=(model_version or DEFAULT_MODEL_VERSION or None),
+        model_checksum=(model_checksum or DEFAULT_MODEL_CHECKSUM or None),
+        occurred_at=occurred_at or now,
+        recorded_at=now,
+        source=source,
+        batch_id=batch_id,
+    )
+    db.session.add(row)
+    db.session.flush()
+    return row
+
+
+def _record_case_time(case_row, time_type, event_at=None, reason="", event_kind="confirm",
+                      supersedes_event_id=None, actor=None, apply_to_case=True):
+    """写业务时点事件，并同步病例表物化列。
+
+    - confirm：只在物化列为空时写入，重复提交不会覆盖首次时间
+    - correct：必须带原因，追加一条更正事件，原事件保留
+    """
+    actor = actor or _audit_actor_snapshot()
+    when = event_at or datetime.utcnow()
+    label = TIME_TYPE_LABELS.get(time_type, time_type)
+
+    before_payload = None
+    if event_kind == "correct":
+        if not (reason or "").strip():
+            raise ValueError("时点更正必须填写原因")
+        previous = None
+        if supersedes_event_id:
+            previous = QptiffCaseTimeEvent.query.get(supersedes_event_id)
+        if previous is None:
+            previous = (
+                QptiffCaseTimeEvent.query
+                .filter_by(case_id=case_row.case_id, time_type=time_type, event_kind="confirm")
+                .order_by(QptiffCaseTimeEvent.event_id.desc())
+                .first()
+            )
+        if previous is None:
+            raise ValueError("该时点尚无确认记录，无法更正")
+        supersedes_event_id = previous.event_id
+        before_payload = {
+            "event_id": previous.event_id,
+            "event_at": _isoformat_utc(previous.event_at),
+        }
+
+    event = QptiffCaseTimeEvent(
+        case_id=case_row.case_id,
+        time_type=time_type,
+        event_kind=event_kind,
+        event_at=when,
+        reason=(reason or None),
+        supersedes_event_id=supersedes_event_id,
+        operator_username=((actor.get("username") or "system")[:45]),
+        created_at=datetime.utcnow(),
+    )
+    db.session.add(event)
+    db.session.flush()
+
+    column = CASE_TIME_COLUMNS.get(time_type)
+    if apply_to_case and column:
+        if event_kind == "confirm":
+            if not getattr(case_row, column, None):
+                setattr(case_row, column, when)
+        else:
+            setattr(case_row, column, when)
+
+    if event_kind == "confirm":
+        summary = "确认{}时间 {}".format(label, _isoformat_utc(when))
+    else:
+        summary = "更正{}时间：{} -> {}".format(
+            label,
+            (before_payload or {}).get("event_at", ""),
+            _isoformat_utc(when),
+        )
+
+    _write_audit(
+        case_row,
+        "time",
+        "time_confirm" if event_kind == "confirm" else "time_correct",
+        target_type="time",
+        target_id=time_type,
+        before=before_payload,
+        after={"time_type": time_type, "event_at": _isoformat_utc(when)},
+        summary=summary,
+        reason=reason,
+        occurred_at=when,
+        actor=actor,
+    )
+    return event
+
+
+def _case_audit_snapshot(case_row):
+    """审计用的病例关键字段快照（不含大型 JSON 与历史列表）。"""
+    if case_row is None:
+        return None
+    return {
+        "case_id": case_row.case_id,
+        "status": case_row.status or "",
+        "pathology_no": case_row.pathology_no or "",
+        "patient_name": case_row.patient_name or "",
+        "sample_id": case_row.sample_id or "",
+        "probe_name": case_row.probe_name or "",
+        "probe_type": case_row.probe_type or "",
+        "probe_normal_signal": case_row.probe_normal_signal or "",
+        "submitter_username": case_row.submitter_username or "",
+        "assigned_doctor_username": case_row.assigned_doctor_username or "",
+        "assigned_reviewer_username": case_row.assigned_reviewer_username or "",
+        "qptiff_name": case_row.qptiff_name or "",
+        "qptiff_md5": case_row.qptiff_md5 or "",
+        "workflow_pdf_path": case_row.workflow_pdf_path or "",
+    }
+
+
+def _signature_audit_snapshot(signature):
+    """签名快照：文件名、路径、时间与内容哈希，不落 base64 原文。"""
+    if not signature:
+        return None
+    data_url = signature.get("dataUrl") or ""
+    file_path = signature.get("filePath") or ""
+    file_sha256 = None
+    if file_path.startswith("/static/"):
+        file_sha256 = _file_sha256(os.path.join(app.root_path, file_path.lstrip("/")))
+    return {
+        "fileName": signature.get("fileName") or "",
+        "filePath": file_path,
+        "updatedAt": signature.get("updatedAt"),
+        "hasDataUrl": bool(data_url),
+        "fileSha256": file_sha256,
+        "dataUrlSha256": hashlib.sha256(data_url.encode("utf-8")).hexdigest() if data_url else None,
+    }
+
+
+def _file_sha256(abs_path):
+    """计算文件 SHA256；不可读时返回 None。"""
+    try:
+        digest = hashlib.sha256()
+        with open(abs_path, "rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _parse_iso_datetime(value):
+    """解析前端传入的 ISO 时间；带时区一律折算成 UTC naive（与库内口径一致）。"""
+    text_value = (value or "").strip()
+    if not text_value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text_value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _latest_report_archive(case_id):
+    return (
+        QptiffReportArchive.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffReportArchive.id.desc())
+        .first()
+    )
+
+
+def _register_report_archive(case_row, pdf_sha256, file_size, audit_id=None, actor=None):
+    """登记报告归档（只追加）。单文件模式下每次生成/盖章都记一条，is_final 恒 1。"""
+    if not pdf_sha256:
+        return None
+    actor = actor or _audit_actor_snapshot()
+    row = QptiffReportArchive(
+        case_id=case_row.case_id,
+        pdf_sha256=pdf_sha256,
+        file_size=file_size,
+        archived_at=datetime.utcnow(),
+        archived_by=(actor.get("username") or "system")[:45],
+        audit_id=audit_id,
+        is_final=1,
+    )
+    db.session.add(row)
+    db.session.flush()
+    return row
+
+
 def get_qptiff_session_role():
     return normalize_role(session.get("qptiff_role"))
 
@@ -538,6 +841,12 @@ def _serialize_workflow_case(case_row):
         "status": case_row.status or "submitted",
         "created_at": _isoformat_utc(case_row.created_at),
         "updated_at": _isoformat_utc(case_row.updated_at),
+        "submitted_at": _isoformat_utc(case_row.submitted_at),
+        "detected_at": _isoformat_utc(case_row.detected_at),
+        "report_submitted_at": _isoformat_utc(case_row.report_submitted_at),
+        "review_archived_at": _isoformat_utc(case_row.review_archived_at),
+        "software_version": case_row.software_version or "",
+        "model_version": case_row.model_version or "",
     }
 
 
@@ -657,13 +966,28 @@ def _workflow_report_abs_path(case_id):
     return primary
 
 
-def _save_workflow_report_pdf(case_row):
+def _save_workflow_report_pdf(case_row, trigger="自动生成"):
     pdf_bytes = _build_workflow_report_pdf(case_row)
     abs_path = _workflow_report_abs_path(case_row.case_id)
     os.makedirs(os.path.dirname(abs_path), exist_ok=True)
     with open(abs_path, "wb") as target:
         target.write(pdf_bytes)
     case_row.workflow_pdf_path = _workflow_report_public_path(case_row.case_id)
+
+    # 落盘即登记哈希并写审计（方案 §5.4）。case_id 尚未生成时跳过，由调用方补记。
+    if case_row.case_id:
+        pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+        audit_row = _write_audit(
+            case_row, "report", "report_generate",
+            target_type="report", target_id="workflow_pdf",
+            after={
+                "pdf_sha256": pdf_sha256,
+                "file_size": len(pdf_bytes),
+                "path": case_row.workflow_pdf_path,
+            },
+            summary="生成报告 PDF（{}）".format(trigger),
+        )
+        _register_report_archive(case_row, pdf_sha256, len(pdf_bytes), audit_id=audit_row.audit_id)
     return case_row.workflow_pdf_path
 
 
@@ -725,6 +1049,24 @@ def _update_existing_pdf_with_signature(case_row, role_code):
         doc.close()
         os.replace(temp_path, abs_path)
         case_row.workflow_pdf_path = _workflow_report_public_path(case_row.case_id)
+
+        # 盖章后重新计算哈希并登记，用于事后校验文件是否被替换（方案 §5.4）
+        if case_row.case_id:
+            pdf_sha256 = _file_sha256(abs_path)
+            audit_row = _write_audit(
+                case_row, "signature", "signature_apply_pdf",
+                target_type="report", target_id="workflow_pdf",
+                after={
+                    "role": role_code,
+                    "pdf_sha256": pdf_sha256,
+                    "path": case_row.workflow_pdf_path,
+                },
+                summary="{}签名写入报告 PDF".format(role_code),
+            )
+            if pdf_sha256:
+                _register_report_archive(
+                    case_row, pdf_sha256, os.path.getsize(abs_path), audit_id=audit_row.audit_id
+                )
         return True
     except Exception as exc:
         print("更新已有 PDF 签名失败:", exc)
@@ -1308,10 +1650,39 @@ def qptiff_workflow_submit_case():
         signatures_json=json.dumps(signatures, ensure_ascii=False),
         status="submitted",
     )
+    case_row.software_version = _software_version()
+    case_row.model_version = (DEFAULT_MODEL_VERSION or None)
     _append_case_history(case_row, submitter_username, "提交送检", f"指派医生 {assigned_doctor_username}")
     db.session.add(case_row)
+    db.session.flush()
+
+    actor = _audit_actor_snapshot()
+    _write_audit(
+        case_row, "workflow", "case_create",
+        target_type="case", target_id=case_row.case_id,
+        after=_case_audit_snapshot(case_row),
+        summary="提交送检病例 #{}，指派医生 {}".format(case_row.case_id, assigned_doctor_username),
+        actor=actor,
+    )
+    _write_audit(
+        case_row, "workflow", "case_assign_doctor",
+        target_type="case", target_id=case_row.case_id,
+        before={"assigned_doctor_username": ""},
+        after={"assigned_doctor_username": assigned_doctor_username},
+        summary="指派医生 {}".format(assigned_doctor_username),
+        actor=actor,
+    )
+    _write_audit(
+        case_row, "signature", "signature_upload",
+        target_type="signature", target_id="submitter",
+        after=_signature_audit_snapshot(signatures.get("submitter")),
+        summary="送检人员上传电子签名",
+        actor=actor,
+    )
+    _record_case_time(case_row, "submit", reason="提交送检时自动记录", actor=actor)
+
     db.session.commit()
-    _save_workflow_report_pdf(case_row)
+    _save_workflow_report_pdf(case_row, trigger="提交送检")
 
     _create_notification(
         case_id=case_row.case_id,
@@ -1381,6 +1752,11 @@ def qptiff_workflow_update_case_probe(case_id):
     if not probe_name:
         return jsonify({"error": "请选择探针名称"}), 400
 
+    probe_before = {
+        "probe_name": case_row.probe_name or "",
+        "probe_type": case_row.probe_type or "",
+        "probe_normal_signal": case_row.probe_normal_signal or "",
+    }
     case_row.probe_name = probe_name
     case_row.probe_type = normalize_pdf_value(data.get("probeType"))
     case_row.probe_normal_signal = normalize_pdf_value(data.get("probeNormalSignal"))
@@ -1390,6 +1766,22 @@ def qptiff_workflow_update_case_probe(case_id):
         session.get("qptiff_username"),
         "修改探针名称",
         f"{case_row.probe_name}（{case_row.probe_type or '-'}，正常信号：{case_row.probe_normal_signal or '-'}）",
+    )
+    _write_audit(
+        case_row, "workflow", "probe_update",
+        target_type="probe", target_id="case_probe",
+        before=probe_before,
+        after={
+            "probe_name": case_row.probe_name or "",
+            "probe_type": case_row.probe_type or "",
+            "probe_normal_signal": case_row.probe_normal_signal or "",
+        },
+        summary="修改探针：{} / {} / {}".format(
+            case_row.probe_name or "-",
+            case_row.probe_type or "-",
+            case_row.probe_normal_signal or "-",
+        ),
+        reason=normalize_pdf_value(data.get("reason")),
     )
     db.session.commit()
     return jsonify({
@@ -1417,6 +1809,8 @@ def qptiff_workflow_assign_reviewer(case_id):
     reviewer = QptiffUserTable.query.filter_by(username=reviewer_username, role_code="reviewer").first()
     if not reviewer:
         return jsonify({"error": "审核人员不存在"}), 404
+    status_before = case_row.status or ""
+    reviewer_before = case_row.assigned_reviewer_username or ""
     case_row.assigned_reviewer_username = reviewer_username
     doctor_username = session.get("qptiff_username") or "doctor"
     if case_row.status == "rejected_to_doctor":
@@ -1454,6 +1848,27 @@ def qptiff_workflow_assign_reviewer(case_id):
         message=f"医生【{doctor_username}】转交了病例 #{case_row.case_id}，请进行审核与电子签署。",
     )
 
+    actor = _audit_actor_snapshot()
+    _write_audit(
+        case_row, "workflow", "case_assign_reviewer",
+        target_type="case", target_id=case_row.case_id,
+        before={
+            "status": status_before,
+            "assigned_reviewer_username": reviewer_before,
+        },
+        after={
+            "status": case_row.status or "",
+            "assigned_reviewer_username": reviewer_username,
+            "pdf_saved_from_client": bool(saved_custom_pdf),
+        },
+        summary="{}，指派审核人员 {}".format(
+            "重新提交审核" if status_before == "rejected_to_doctor" else "转交审核",
+            reviewer_username,
+        ),
+        actor=actor,
+    )
+    _record_case_time(case_row, "report_submit", reason="转交审核时自动记录", actor=actor)
+
     db.session.commit()
     return jsonify({"message": "已转交审核", "case": _serialize_workflow_case(case_row)})
 
@@ -1477,10 +1892,19 @@ def qptiff_workflow_reject_to_doctor(case_id):
         return jsonify({"error": "请填写具体的退回原因"}), 400
 
     reviewer_username = session.get("qptiff_username") or "reviewer"
+    status_before = case_row.status or ""
     case_row.status = "rejected_to_doctor"
     case_row.reject_reason = reject_reason
     case_row.updated_at = datetime.utcnow()
     _append_case_history(case_row, reviewer_username, "审核退回", reject_reason)
+    _write_audit(
+        case_row, "workflow", "case_reject_to_doctor",
+        target_type="case", target_id=case_row.case_id,
+        before={"status": status_before, "reject_reason": case_row.reject_reason or ""},
+        after={"status": case_row.status or "", "reject_reason": reject_reason},
+        summary="审核退回：{}".format(reject_reason[:200]),
+        reason=reject_reason,
+    )
 
     if case_row.assigned_doctor_username:
         _create_notification(
@@ -1572,6 +1996,40 @@ def qptiff_workflow_case_report_pdf(case_id):
         return jsonify({"error": f"PDF处理失败: {error}"}), 500
     as_attachment = request.args.get("download") == "1"
     file_name = f"qptiff_workflow_case_{case_id}.pdf"
+
+    # 只审计归档后的正式报告下载（方案 §2 第 21 条）；哈希不一致仍返回文件，
+    # 但带 X-Report-Integrity: MISMATCH 并留一条完整性异常审计（方案 §5.4）
+    integrity_state = None
+    if case_row.status == REPORT_DOWNLOAD_AUDITED_STATUS and as_attachment:
+        current_sha256 = _file_sha256(abs_path)
+        archive = _latest_report_archive(case_row.case_id)
+        if archive is None:
+            integrity_state = "NOT_ARCHIVED"
+        elif current_sha256 and archive.pdf_sha256 != current_sha256:
+            integrity_state = "MISMATCH"
+        else:
+            integrity_state = "OK"
+        _write_audit(
+            case_row, "report", "report_download",
+            target_type="report", target_id="workflow_pdf",
+            after={
+                "pdf_sha256": current_sha256,
+                "archived_sha256": archive.pdf_sha256 if archive else None,
+                "integrity": integrity_state,
+                "file_size": os.path.getsize(abs_path),
+            },
+            summary="下载归档报告 #{}（完整性 {}）".format(case_row.case_id, integrity_state),
+        )
+        if integrity_state == "MISMATCH":
+            _write_audit(
+                case_row, "report", "report_integrity_mismatch",
+                target_type="report", target_id="workflow_pdf",
+                before={"archived_sha256": archive.pdf_sha256 if archive else None},
+                after={"pdf_sha256": current_sha256},
+                summary="报告文件与归档哈希不一致，疑似被替换",
+            )
+        db.session.commit()
+
     response = send_file(
         abs_path,
         mimetype="application/pdf",
@@ -1582,6 +2040,8 @@ def qptiff_workflow_case_report_pdf(case_id):
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
+    if integrity_state:
+        response.headers["X-Report-Integrity"] = integrity_state
     return response
 
 
@@ -1667,11 +2127,20 @@ def qptiff_workflow_update_signature():
 
     signatures = _json_loads_safe(case_row.signatures_json)
     if data.get("clear"):
+        signature_before = signatures.get(role_code)
         signatures.pop(role_code, None)
         case_row.signatures_json = json.dumps(signatures, ensure_ascii=False)
         case_row.updated_at = datetime.utcnow()
         if not (case_row.workflow_pdf_path and os.path.exists(_workflow_report_abs_path(case_row.case_id))):
-            _save_workflow_report_pdf(case_row)
+            _save_workflow_report_pdf(case_row, trigger="签名清空后重建")
+        _write_audit(
+            case_row, "signature", "signature_clear",
+            target_type="signature", target_id=role_code,
+            before=_signature_audit_snapshot(signature_before),
+            after=None,
+            summary="清空{}电子签名".format(role_code),
+            reason=normalize_pdf_value(data.get("reason")),
+        )
         db.session.commit()
         return jsonify({
             "message": "签名已清空",
@@ -1681,6 +2150,7 @@ def qptiff_workflow_update_signature():
     signature = data.get("signature") or {}
     if not signature.get("dataUrl"):
         return jsonify({"error": "请提供电子签名内容"}), 400
+    signature_before = signatures.get(role_code)
     signature = _save_workflow_signature_file(role_code, signature, case_row.case_id)
 
     signatures[role_code] = {
@@ -1694,6 +2164,15 @@ def qptiff_workflow_update_signature():
         case_row.status = "doctor_done"
     # 审核人员上传签名仅保存与盖章，不自动归档；归档由 /archive 接口完成
     case_row.updated_at = datetime.utcnow()
+
+    _write_audit(
+        case_row, "signature", "signature_upload",
+        target_type="signature", target_id=role_code,
+        before=_signature_audit_snapshot(signature_before),
+        after=_signature_audit_snapshot(signatures[role_code]),
+        summary="上传/更新{}电子签名".format(role_code),
+        reason=normalize_pdf_value(data.get("reason")),
+    )
 
     abs_path = _workflow_report_abs_path(case_row.case_id)
     if role_code == "reviewer":
@@ -1739,13 +2218,35 @@ def qptiff_workflow_archive_case(case_id):
     if not reviewer_sig.get("dataUrl") and not reviewer_sig.get("filePath"):
         return jsonify({"error": "请先上传审核签名，再确认归档"}), 400
 
+    status_before = case_row.status or ""
     case_row.status = "reviewed"
     case_row.updated_at = datetime.utcnow()
     if not _update_existing_pdf_with_signature(case_row, "reviewer"):
-        _save_workflow_report_pdf(case_row)
+        _save_workflow_report_pdf(case_row, trigger="审核归档")
 
     current_username = session.get("qptiff_username") or "reviewer"
     _append_case_history(case_row, current_username, "审核通过", "已确认归档最终报告")
+
+    abs_path = _workflow_report_abs_path(case_row.case_id)
+    final_pdf_sha256 = _file_sha256(abs_path)
+    actor = _audit_actor_snapshot()
+    audit_row = _write_audit(
+        case_row, "workflow", "case_archive",
+        target_type="case", target_id=case_row.case_id,
+        before={"status": status_before},
+        after={
+            "status": case_row.status or "",
+            "pdf_sha256": final_pdf_sha256,
+            "pdf_path": case_row.workflow_pdf_path or "",
+        },
+        summary="审核通过并归档最终报告 #{}".format(case_row.case_id),
+        actor=actor,
+    )
+    if final_pdf_sha256:
+        _register_report_archive(
+            case_row, final_pdf_sha256, os.path.getsize(abs_path), audit_id=audit_row.audit_id, actor=actor
+        )
+    _record_case_time(case_row, "review_archive", reason="审核归档时自动记录", actor=actor)
     if case_row.assigned_doctor_username:
         _create_notification(
             case_id=case_row.case_id,
@@ -1760,6 +2261,133 @@ def qptiff_workflow_archive_case(case_id):
     db.session.commit()
     return jsonify({
         "message": "已归档",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/complete_detection', methods=['POST'])
+def qptiff_workflow_complete_detection(case_id):
+    """医生确认检测完成：记 detect 时点，取服务器当前时间；重复点击幂等。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code not in {"doctor", "admin"}:
+        return jsonify({"error": "仅医生可确认检测完成"}), 403
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在或无权操作"}), 404
+    if role_code == "doctor" and case_row.assigned_doctor_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+
+    if case_row.detected_at:
+        return jsonify({
+            "message": "检测完成时间已记录",
+            "detected_at": _isoformat_utc(case_row.detected_at),
+            "case": _serialize_workflow_case(case_row),
+        })
+
+    data = request.get_json(silent=True) or {}
+    _record_case_time(
+        case_row, "detect",
+        reason=normalize_pdf_value(data.get("reason")) or "医生确认检测完成",
+    )
+    case_row.updated_at = datetime.utcnow()
+    _append_case_history(
+        case_row,
+        session.get("qptiff_username"),
+        "检测完成",
+        "医生确认检测完成",
+    )
+    db.session.commit()
+    return jsonify({
+        "message": "已记录检测完成时间",
+        "detected_at": _isoformat_utc(case_row.detected_at),
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/time_events', methods=['GET'])
+def qptiff_workflow_time_events(case_id):
+    """查询病例的全部时点事件（含更正链）。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在或无权操作"}), 404
+    rows = (
+        QptiffCaseTimeEvent.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffCaseTimeEvent.event_id.asc())
+        .all()
+    )
+    return jsonify({
+        "case_id": case_id,
+        "materialized": {
+            column: _isoformat_utc(getattr(case_row, column, None))
+            for column in CASE_TIME_COLUMNS.values()
+        },
+        "events": [
+            {
+                "event_id": row.event_id,
+                "time_type": row.time_type,
+                "time_label": TIME_TYPE_LABELS.get(row.time_type, row.time_type),
+                "event_kind": row.event_kind,
+                "event_at": _isoformat_utc(row.event_at),
+                "reason": row.reason or "",
+                "supersedes_event_id": row.supersedes_event_id,
+                "operator_username": row.operator_username or "",
+                "created_at": _isoformat_utc(row.created_at),
+            }
+            for row in rows
+        ],
+    })
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/time_events/correct', methods=['POST'])
+def qptiff_workflow_correct_time_event(case_id):
+    """更正已确认的时点：原事件保留，追加一条 correct 事件，原因必填。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code not in {"reviewer", "admin"}:
+        return jsonify({"error": "仅审核人员或管理员可更正时点"}), 403
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在或无权操作"}), 404
+
+    data = request.get_json(silent=True) or {}
+    time_type = normalize_pdf_value(data.get("time_type"))
+    if time_type not in CASE_TIME_COLUMNS:
+        return jsonify({"error": "时点类型不合法"}), 400
+    reason = (data.get("reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "更正时点必须填写原因"}), 400
+    event_at = _parse_iso_datetime(data.get("event_at"))
+    if event_at is None:
+        return jsonify({"error": "时间格式不合法，应为 ISO 8601"}), 400
+
+    try:
+        event = _record_case_time(
+            case_row, time_type,
+            event_at=event_at,
+            reason=reason,
+            event_kind="correct",
+            supersedes_event_id=data.get("supersedes_event_id"),
+        )
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+
+    case_row.updated_at = datetime.utcnow()
+    _append_case_history(
+        case_row,
+        session.get("qptiff_username"),
+        "更正{}时间".format(TIME_TYPE_LABELS.get(time_type, time_type)),
+        "{}（原因：{}）".format(_isoformat_utc(event_at), reason),
+    )
+    db.session.commit()
+    return jsonify({
+        "message": "已追加更正记录",
+        "event_id": event.event_id,
         "case": _serialize_workflow_case(case_row),
     })
 
