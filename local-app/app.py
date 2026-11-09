@@ -2,9 +2,11 @@ from flask import Flask, render_template, request, jsonify , redirect, url_for, 
 import os  
 import json   
 import hashlib
+import gzip
 import re
 import base64
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from config import BaseConfig
 from werkzeug.security import generate_password_hash, check_password_hash  
 from utils.utils_data import get_date_and_makedir  
@@ -53,6 +55,7 @@ from models_tables import (
     QptiffCaseTimeEvent,
     QptiffReportArchive,
 )
+import audit_annotation
 from utils.image_processor import ImageProcessor
 from campus_proxy import register_campus_proxy_routes
 from campus_network import campus_proxies
@@ -3094,6 +3097,132 @@ def reduce_overexposure(image, gamma=0.7, beta=-50):
     output_image = Image.fromarray(adjusted_image)   
     return output_image
 
+# ---------------------------------------------------------------------------
+# 标注审计（P3）：首次保存只记区域级 + 汇总，之后逐细胞 / 逐信号 diff
+# 设计见 docx/审计与查询统计方案-待审核.md §3、§4
+# ---------------------------------------------------------------------------
+
+# 快照正文上限：小于该值直接存 JSON（便于 SQL 直查取证），超过则 gzip + base64
+ANNOTATION_SNAPSHOT_RAW_LIMIT = 262144
+ANNOTATION_SNAPSHOT_GZIP_PREFIX = "gz:"
+
+
+def _annotation_snapshot_encode(payload):
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    encoded = raw.encode("utf-8")
+    if len(encoded) <= ANNOTATION_SNAPSHOT_RAW_LIMIT:
+        return raw
+    compressed = gzip.compress(encoded, compresslevel=6)
+    return ANNOTATION_SNAPSHOT_GZIP_PREFIX + base64.b64encode(compressed).decode("ascii")
+
+
+def _annotation_snapshot_decode(stored):
+    """读取快照正文；兼容 gzip 前缀与早期直接存 JSON 的数据。"""
+    if not stored:
+        return {}
+    if isinstance(stored, bytes):
+        stored = stored.decode("utf-8")
+    if stored.startswith(ANNOTATION_SNAPSHOT_GZIP_PREFIX):
+        raw = gzip.decompress(base64.b64decode(stored[len(ANNOTATION_SNAPSHOT_GZIP_PREFIX):]))
+        return json.loads(raw.decode("utf-8"))
+    return json.loads(stored)
+
+
+def _annotation_probe_context(case_row):
+    """审计记录里的探针信息：需求要求每条标注审计都能定位到探针。"""
+    return {
+        "probe_name": (getattr(case_row, "probe_name", "") or "")[:256],
+        "probe_type": (getattr(case_row, "probe_type", "") or "")[:64],
+    }
+
+
+def _annotation_with_probe(payload, probe):
+    if payload is None:
+        return None
+    merged = dict(payload)
+    merged.update(probe)
+    return merged
+
+
+def _annotation_audit_save(case_id, payload, reason=""):
+    """一次标注保存写入快照 / 区域统计 / 审计，返回保存结果（调用方负责 commit）。
+
+    幂等：内容哈希与最新快照一致时什么都不写，避免「保存两次同样状态」产生审计噪音。
+    """
+    content_digest = audit_annotation.content_hash(payload)
+
+    # 同一病例的并发保存串行化，避免快照 version 撞唯一键
+    case_row = (
+        QptiffWorkflowCaseTable.query
+        .filter_by(case_id=case_id)
+        .with_for_update()
+        .first()
+    )
+    if case_row is None:
+        case_row = SimpleNamespace(
+            case_id=case_id, pathology_no=None, probe_name="", probe_type=""
+        )
+
+    latest = (
+        QptiffAnnotationSnapshot.query
+        .filter_by(case_id=case_id)
+        .order_by(QptiffAnnotationSnapshot.version.desc())
+        .first()
+    )
+    if latest is not None and latest.state_hash == content_digest:
+        return {"version": latest.version, "unchanged": True, "changes": 0}
+
+    previous_state = None
+    if latest is not None:
+        previous_state = _annotation_snapshot_decode(latest.state_json)
+    previous = audit_annotation.collect(previous_state) if previous_state else None
+    current = audit_annotation.collect(payload)
+    changes = audit_annotation.build_changes(previous, current)
+
+    actor = _audit_actor_snapshot()
+    batch_id = str(uuid.uuid4())
+    probe = _annotation_probe_context(case_row)
+    default_reason = "首次保存标注基线" if previous is None else "查看器标注保存（界面未要求填写原因）"
+    reason_text = (reason or "").strip() or default_reason
+
+    for change in changes:
+        _write_audit(
+            case_row,
+            "annotation",
+            change["action"],
+            target_type=change["kind"],
+            target_id=change.get("target_id"),
+            before=_annotation_with_probe(change.get("before"), probe),
+            after=_annotation_with_probe(change.get("after"), probe),
+            summary=change.get("summary", ""),
+            reason=reason_text,
+            batch_id=batch_id,
+            actor=actor,
+        )
+
+    version = (latest.version + 1) if latest is not None else 1
+    totals = current["totals"]
+    snapshot = QptiffAnnotationSnapshot(
+        case_id=case_id,
+        version=version,
+        state_hash=content_digest,
+        state_json=_annotation_snapshot_encode(payload),
+        region_count=totals["region_count"],
+        cell_count=totals["cell_count"],
+        signal_count=totals["signal_red"] + totals["signal_green"] + totals["signal_yellow"],
+        created_by=(actor.get("username") or "system")[:45],
+        created_at=datetime.utcnow(),
+        audit_batch_id=batch_id,
+    )
+    db.session.add(snapshot)
+    db.session.flush()
+
+    now = datetime.utcnow()
+    for row in audit_annotation.region_stat_rows(current, case_id, version):
+        db.session.add(QptiffCaseRegionStat(created_at=now, **row))
+
+    return {"version": version, "unchanged": False, "changes": len(changes), "batch_id": batch_id}
+
 def _viewer_state_path(case_id):
     """标注状态固定路径：datasets/workflow_states/workflow_case_{id}_viewer_state.json"""
     directory = os.path.join('datasets', 'workflow_states')
@@ -3123,17 +3252,48 @@ def _cleanup_legacy_viewer_states(case_id, keep_path):
 
 @app.route('/api/qptiff_workflow/cases/<int:case_id>/viewer_state', methods=['POST'])
 def save_viewer_state(case_id):
-    """保存医生在 Vue 查看器中的绘制状态（区域、细胞等），用于退回后恢复"""
+    """保存医生在 Vue 查看器中的绘制状态（区域、细胞等），用于退回后恢复。
+
+    P3：一次保存同时落三样东西——标注快照（版本递增）、区域统计、审计记录。
+    首次保存只记区域级 + 汇总，避免批量绘制时一次写出上千条审计；
+    之后每次保存按区域 / 细胞 / 信号 / 人工计数调整逐条 diff。
+    审计与快照在同一事务，事务失败则本次保存整体不生效。
+    """
+    state_path = _viewer_state_path(case_id)
+    tmp_path = "{}.saving".format(state_path)
     try:
         data = request.get_json(silent=True) or {}
-        state_json = json.dumps(data, ensure_ascii=False)
-        state_path = _viewer_state_path(case_id)
-        with open(state_path, 'w', encoding='utf-8') as f:
-            f.write(state_json)
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(data, ensure_ascii=False))
+
+        reason = (
+            request.headers.get('X-Annotation-Reason')
+            or request.args.get('reason')
+            or ''
+        )
+        result = _annotation_audit_save(case_id, data, reason=reason)
+        db.session.commit()
+        # 事务成功后再原子替换正式文件，保证「有审计才有状态落盘」
+        os.replace(tmp_path, state_path)
         _cleanup_legacy_viewer_states(case_id, state_path)
-        app.logger.info(f"已保存 case {case_id} 的查看器绘制状态到 {state_path}")
-        return jsonify({'status': 'success', 'path': state_path}), 200
+        app.logger.info(
+            f"已保存 case {case_id} 的查看器绘制状态到 {state_path} "
+            f"(快照 v{result.get('version')}, 审计 {result.get('changes')} 条, "
+            f"unchanged={result.get('unchanged')})"
+        )
+        return jsonify({
+            'status': 'success',
+            'path': state_path,
+            'snapshot_version': result.get('version'),
+            'audit_records': result.get('changes'),
+            'unchanged': bool(result.get('unchanged')),
+        }), 200
     except Exception as e:
+        db.session.rollback()
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
         app.logger.error(f"保存查看器状态失败: {e}")
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
