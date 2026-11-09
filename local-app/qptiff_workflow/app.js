@@ -1995,7 +1995,25 @@ const STAT_COLORS = {
     review_archived: '#7c3aed',
 };
 const STAT_SIGNAL_COLORS = { red: '#dc2626', green: '#16a34a', yellow: '#eab308' };
+const STAT_CARD_FEATURES = {
+    all: '命中病例',
+    submitted: '送检',
+    detected: '检测完成',
+    report_submitted: '提交报告',
+    review_archived: '审核归档',
+    signals: '信号点数',
+};
+const STAT_CASE_STATUS_LABELS = {
+    assigned_reviewer: '待审核',
+    reviewed: '已归档',
+    doctor_done: '医生已完成',
+    rejected_to_doctor: '已退回',
+    submitted: '已送检',
+};
 const statPageState = { data: null };
+const statCaseState = { feature: 'all', page: 1, pages: 0, total: 0 };
+let statRequestSeq = 0;
+let statResizeHandler = null;
 
 function statDateTimeInput(date) {
     const pad = (value) => String(value).padStart(2, '0');
@@ -2024,18 +2042,153 @@ function statsParams(extra = {}) {
     return params;
 }
 
+async function loadStatisticsOptions() {
+    try {
+        return await apiFetch('/api/qptiff_statistics/options');
+    } catch (error) {
+        return {};
+    }
+}
+
+/** 关键字包含匹配：命中位置越靠前越优先，其次短串优先。 */
+function comboMatch(options, keyword) {
+    const query = (keyword || '').trim().toLowerCase();
+    const matched = [];
+    (options || []).forEach((option) => {
+        const text = String(option || '');
+        if (!text) return;
+        const lower = text.toLowerCase();
+        const at = query ? lower.indexOf(query) : 0;
+        if (query && at < 0) return;
+        matched.push({ text, at, length: text.length });
+    });
+    matched.sort((a, b) => (a.at - b.at) || (a.length - b.length) || a.text.localeCompare(b.text, 'zh-CN'));
+    return matched.slice(0, 60).map((item) => item.text);
+}
+
+function comboField(label, inputId, placeholder) {
+    return `
+        <label>${escapeHtml(label)}
+            <div class="combo" data-combo="${inputId}">
+                <input id="${inputId}" type="text" placeholder="${escapeHtml(placeholder)}" autocomplete="off" spellcheck="false">
+                <button type="button" class="combo-toggle" data-combo-toggle aria-label="展开候选">▾</button>
+                <div class="combo-list" data-combo-list hidden></div>
+            </div>
+        </label>
+    `;
+}
+
+function bindCombo(inputId, options, onPick) {
+    const root = view.querySelector(`[data-combo="${inputId}"]`);
+    if (!root) return;
+    const input = root.querySelector('input');
+    const list = root.querySelector('[data-combo-list]');
+    const toggle = root.querySelector('[data-combo-toggle]');
+    let active = -1;
+    let current = [];
+
+    const close = () => {
+        list.hidden = true;
+        list.innerHTML = '';
+        active = -1;
+    };
+    const paintActive = () => {
+        [...list.querySelectorAll('[data-combo-value]')].forEach((node, index) => {
+            node.classList.toggle('is-active', index === active);
+        });
+        const node = list.querySelector('.combo-item.is-active');
+        if (node && node.scrollIntoView) {
+            node.scrollIntoView({ block: 'nearest' });
+        }
+    };
+    const render = () => {
+        current = comboMatch(options, input.value);
+        if (!current.length) {
+            list.innerHTML = '<div class="combo-empty">没有匹配项，可直接回车按输入内容查询</div>';
+        } else {
+            list.innerHTML = current.map((text, index) => `
+                <button type="button" class="combo-item${index === active ? ' is-active' : ''}" data-combo-value="${escapeHtml(text)}">${escapeHtml(text)}</button>
+            `).join('');
+        }
+        list.hidden = false;
+    };
+    const choose = (value) => {
+        input.value = value;
+        close();
+        if (onPick) onPick(value);
+    };
+
+    input.addEventListener('focus', () => {
+        active = -1;
+        render();
+    });
+    input.addEventListener('input', () => {
+        active = -1;
+        render();
+    });
+    input.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (list.hidden) render();
+            if (!current.length) return;
+            event.preventDefault();
+            active = event.key === 'ArrowDown'
+                ? (active + 1) % current.length
+                : (active <= 0 ? current.length - 1 : active - 1);
+            paintActive();
+            return;
+        }
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            if (!list.hidden && active >= 0 && current[active] !== undefined) {
+                choose(current[active]);
+            } else {
+                close();
+                loadStatistics();
+            }
+            return;
+        }
+        if (event.key === 'Escape') {
+            close();
+        }
+    });
+    toggle.addEventListener('click', () => {
+        if (list.hidden) {
+            input.focus();
+            active = -1;
+            render();
+        } else {
+            close();
+        }
+    });
+    list.addEventListener('mousedown', (event) => {
+        const item = event.target.closest('[data-combo-value]');
+        if (!item) return;
+        event.preventDefault();
+        choose(item.dataset.comboValue);
+    });
+    document.addEventListener('click', (event) => {
+        if (!root.contains(event.target)) close();
+    });
+}
+
 function statSummaryCards(data) {
     const cards = [
-        ['命中病例', data.scope.case_count, '例'],
-        ...data.time_features.map((feature) => [feature.label, data.totals[feature.key] || 0, '例']),
-        ['信号点数', data.signals.total, '个'],
+        { label: '命中病例', value: data.scope.case_count, unit: '例', feature: 'all' },
+        ...data.time_features.map((feature) => ({
+            label: feature.label,
+            value: data.totals[feature.key] || 0,
+            unit: '例',
+            feature: feature.key,
+        })),
+        { label: '信号点数', value: data.signals.total, unit: '个', feature: 'signals' },
     ];
-    return cards.map(([label, value, unit]) => `
-        <div class="stat-card">
-            <span class="stat-card-label">${escapeHtml(label)}</span>
-            <strong class="stat-card-value">${value}</strong>
-            <span class="stat-card-unit">${escapeHtml(unit)}</span>
-        </div>
+    return cards.map((card) => `
+        <button type="button" class="stat-card" data-stat-card="${card.feature}" title="点击查看对应病例">
+            <span class="stat-card-label">${escapeHtml(card.label)}</span>
+            <strong class="stat-card-value">${escapeHtml(String(card.value))}</strong>
+            <span class="stat-card-unit">${escapeHtml(card.unit)}</span>
+            <span class="stat-card-more">查看病例 ›</span>
+        </button>
     `).join('');
 }
 
@@ -2081,15 +2234,20 @@ function statXAxis(buckets, xOf, height, maxLabels) {
     }).join('');
 }
 
+/** 统一柱状图：桶多时按最小 34px 一组横向滚动，不再退化成折线。 */
 function statGroupedBar(data, available) {
     const features = data.time_features || [];
     const buckets = data.buckets || [];
-    const target = Math.max(520, available || 820);
-    const group = Math.round(Math.min(140, Math.max(52, (target - 48) / buckets.length)));
-    const width = 48 + group * buckets.length;
+    const count = Math.max(1, buckets.length);
+    const base = Math.max(520, Math.round(available || 820));
+    const ideal = Math.floor((base - 48) / count);
+    let group = Math.max(30, Math.min(120, ideal));
+    // 能放下就铺满（避免出现 10 来像素的横向滚动），放不下才按最小 30px 横向滚动
+    while (group > 30 && 48 + group * count > base) group -= 1;
+    const width = Math.max(base, 48 + group * count);
     const height = 250;
     const frame = statChartFrame(buckets, features, width, height);
-    const barWidth = Math.max(10, Math.min(22, Math.floor(group / 6)));
+    const barWidth = Math.max(4, Math.min(22, Math.floor((group - 8) / Math.max(1, features.length)) - 1));
     const barGap = 3;
     const innerWidth = features.length * barWidth + (features.length - 1) * barGap;
     const parts = frame.parts.slice();
@@ -2098,8 +2256,7 @@ function statGroupedBar(data, available) {
         const groupX = frame.padLeft + index * group + (group - innerWidth) / 2;
         features.forEach((feature, featureIndex) => {
             const value = bucket[feature.key] || 0;
-            if (!value) return;
-            const barHeight = Math.max(1, frame.plotHeight * (value / frame.topValue));
+            const barHeight = value ? Math.max(1, frame.plotHeight * (value / frame.topValue)) : 0;
             const x = groupX + featureIndex * (barWidth + barGap);
             parts.push(
                 `<rect x="${x.toFixed(1)}" y="${(frame.padTop + frame.plotHeight - barHeight).toFixed(1)}" width="${barWidth}" height="${barHeight.toFixed(1)}" rx="2" fill="${STAT_COLORS[feature.key]}">`
@@ -2110,36 +2267,11 @@ function statGroupedBar(data, available) {
 
     const xOf = (index) => frame.padLeft + index * group + group / 2;
     parts.push(statXAxis(buckets, xOf, height, 14));
-    return `<svg class="stat-chart" viewBox="0 0 ${width} ${height}" style="width:100%;max-width:${width}px;height:auto" role="img" aria-label="时段量柱状图">${parts.join('')}</svg>`;
-}
-
-function statLineChart(data, available) {
-    const features = data.time_features || [];
-    const buckets = data.buckets || [];
-    const width = Math.round(Math.max(720, Math.min(available || 880, 1100)));
-    const height = 250;
-    const frame = statChartFrame(buckets, features, width, height);
-    const stepX = (width - frame.padLeft - frame.padRight) / buckets.length;
-    const xOf = (index) => frame.padLeft + stepX * (index + 0.5);
-    const parts = frame.parts.slice();
-
-    features.forEach((feature) => {
-        const points = buckets.map((bucket, index) => (
-            `${xOf(index).toFixed(1)},${frame.yOf(bucket[feature.key] || 0).toFixed(1)}`
-        )).join(' ');
-        parts.push(`<polyline points="${points}" fill="none" stroke="${STAT_COLORS[feature.key]}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`);
-        buckets.forEach((bucket, index) => {
-            const value = bucket[feature.key] || 0;
-            if (!value) return;
-            parts.push(
-                `<circle cx="${xOf(index).toFixed(1)}" cy="${frame.yOf(value).toFixed(1)}" r="2.4" fill="${STAT_COLORS[feature.key]}">`
-                + `<title>${escapeHtml(bucket.key)} ${escapeHtml(feature.label)}：${value}</title></circle>`
-            );
-        });
-    });
-
-    parts.push(statXAxis(buckets, xOf, height, 12));
-    return `<svg class="stat-chart" viewBox="0 0 ${width} ${height}" style="width:100%;max-width:${width}px;height:auto" role="img" aria-label="时段量折线图">${parts.join('')}</svg>`;
+    return `
+        <div class="stat-chart-box">
+            <svg class="stat-chart" viewBox="0 0 ${width} ${height}" style="width:${width}px;height:auto" role="img" aria-label="时段量柱状图">${parts.join('')}</svg>
+        </div>
+    `;
 }
 
 function statChart(data, available) {
@@ -2152,7 +2284,7 @@ function statChart(data, available) {
     if (!hasValue) {
         return '<div class="empty-state">所选时段内没有时点记录。</div>';
     }
-    return buckets.length > 12 ? statLineChart(data, available) : statGroupedBar(data, available);
+    return statGroupedBar(data, available);
 }
 
 function statDistribution(title, items, emptyText) {
@@ -2209,7 +2341,7 @@ function renderStatisticsBody(data, available) {
             </div>
             <div class="stat-legend">${statLegend(data.time_features)}</div>
             ${statChart(data, available)}
-            <p class="muted">${escapeHtml(data.scope.note)}。各时点按自身发生时间分桶，同一病例可分别计入不同时点。</p>
+            <p class="muted">${escapeHtml(data.scope.note)}。各时点按自身发生时间分桶，同一病例可分别计入不同时点；柱高为病例数。</p>
         </div>
         <div class="stat-grid-2">
             ${statDistribution('探针名称分布', data.probes.by_name, '所选范围内没有病例。')}
@@ -2219,25 +2351,147 @@ function renderStatisticsBody(data, available) {
     `;
 }
 
+/**
+ * 重绘时不清空容器：清空会让页面高度骤降，浏览器把滚动条拉回顶部（表现为“跳回最上面 + 抖动”）。
+ * 这里保留旧内容 + 半透明加载态，渲染完成后按原位置恢复滚动。
+ */
 async function loadStatistics() {
     const box = document.getElementById('statContent');
     if (!box) return;
-    box.innerHTML = '<div class="empty-state">正在统计…</div>';
+    const seq = ++statRequestSeq;
+    const scroller = document.scrollingElement || document.documentElement;
+    const anchor = scroller ? scroller.scrollTop : 0;
+    const ready = box.dataset.ready === '1';
+    box.classList.add('is-loading');
+    if (!ready) {
+        box.innerHTML = '<div class="empty-state">正在统计…</div>';
+    }
     try {
-        const params = statsParams();
-        const data = await apiFetch(`/api/qptiff_statistics/summary?${params.toString()}`);
+        const data = await apiFetch(`/api/qptiff_statistics/summary?${statsParams().toString()}`);
+        if (seq !== statRequestSeq) return;
         statPageState.data = data;
-        const available = Math.max(560, (view.clientWidth || 1024) - 110);
+        // 减去 .stat-block 的左右内边距与边框（16*2 + 2），否则图表会横向溢出几像素
+        const available = Math.max(560, (box.clientWidth || 1088) - 36);
         box.innerHTML = renderStatisticsBody(data, available);
+        // 桶多时横向滚动，默认停在最右（最新的时段）
+        box.querySelectorAll('.stat-chart-box').forEach((node) => {
+            if (node.scrollWidth > node.clientWidth) node.scrollLeft = node.scrollWidth;
+        });
+        box.dataset.ready = '1';
     } catch (error) {
+        if (seq !== statRequestSeq) return;
         statPageState.data = null;
         box.innerHTML = `<div class="recognize-status warning">${escapeHtml(error.message)}</div>`;
+        box.dataset.ready = '1';
+    } finally {
+        if (seq === statRequestSeq) {
+            box.classList.remove('is-loading');
+            if (scroller) {
+                const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+                scroller.scrollTop = Math.min(anchor, maxTop);
+            }
+        }
     }
+}
+
+function statCaseTimeText(item) {
+    const feature = statCaseState.feature;
+    const map = {
+        submitted: ['submitted_at', '送检'],
+        detected: ['detected_at', '检测完成'],
+        report_submitted: ['report_submitted_at', '提交报告'],
+        review_archived: ['review_archived_at', '审核归档'],
+    };
+    const picked = map[feature];
+    if (picked && item[picked[0]]) {
+        return `${picked[1]} ${formatChinaTime(item[picked[0]])}`;
+    }
+    for (const key of ['review_archived_at', 'report_submitted_at', 'detected_at', 'submitted_at']) {
+        if (item[key]) return formatChinaTime(item[key]);
+    }
+    return formatChinaTime(item.created_at) || '—';
+}
+
+async function loadStatCases() {
+    const list = document.getElementById('statCaseList');
+    const info = document.getElementById('statCasePageInfo');
+    const hint = document.getElementById('statCaseHint');
+    if (!list) return;
+    list.innerHTML = '<div class="stat-case-empty">正在加载…</div>';
+    try {
+        const params = statsParams({
+            feature: statCaseState.feature,
+            page: String(statCaseState.page),
+            page_size: '20',
+        });
+        const data = await apiFetch(`/api/qptiff_statistics/cases?${params.toString()}`);
+        statCaseState.pages = data.pages;
+        statCaseState.total = data.total;
+        if (hint) {
+            const extra = statCaseState.feature === 'signals'
+                ? '信号点取每个病例最新快照的区域统计之和。'
+                : '时点按该时点自身发生时间落在统计时段内。';
+            hint.textContent = `统计时段 ${data.range.start_local} ~ ${data.range.end_local}（本地 UTC+8），共 ${data.total} 例。${extra}`;
+        }
+        if (info) info.textContent = data.total ? `第 ${data.page} / ${data.pages} 页` : '';
+        if (!data.items.length) {
+            list.innerHTML = '<div class="stat-case-empty">当前条件下没有病例。</div>';
+            return;
+        }
+        list.innerHTML = `
+            <table class="stat-case-table">
+                <thead>
+                    <tr><th>病例</th><th>患者</th><th>探针</th><th>状态</th><th>时点</th><th>操作</th></tr>
+                </thead>
+                <tbody>
+                    ${data.items.map((item) => `
+                        <tr>
+                            <td class="nowrap">#${item.case_id}${item.pathology_no ? `<div class="muted">${escapeHtml(item.pathology_no)}</div>` : ''}</td>
+                            <td>${escapeHtml(item.patient_name || '未填写')}${(item.gender || item.age) ? `<div class="muted">${escapeHtml(item.gender || '')}${item.age ? ` · ${escapeHtml(String(item.age))} 岁` : ''}</div>` : ''}</td>
+                            <td>${escapeHtml(item.probe_name || '未填写')}${item.probe_type ? `<div class="muted">${escapeHtml(item.probe_type)}</div>` : ''}</td>
+                            <td class="nowrap">${escapeHtml(STAT_CASE_STATUS_LABELS[item.status] || item.status || '—')}</td>
+                            <td class="nowrap">${escapeHtml(statCaseTimeText(item))}</td>
+                            <td class="nowrap stat-case-ops">
+                                <a href="/qptiff_workflow/viewer/?case_id=${item.case_id}" target="_blank" rel="noopener">查看器</a>
+                                ${item.has_report ? `<a href="/api/qptiff_workflow/cases/${item.case_id}/report.pdf" target="_blank" rel="noopener">报告</a>` : '<span class="muted">无报告</span>'}
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+    } catch (error) {
+        if (hint) hint.textContent = '';
+        list.innerHTML = `<div class="recognize-status warning">${escapeHtml(error.message)}</div>`;
+    }
+}
+
+function closeStatCaseDialog() {
+    const dialog = document.getElementById('statCaseDialog');
+    if (!dialog) return;
+    dialog.hidden = true;
+    dialog.classList.add('hidden');
+}
+
+async function openStatCaseDialog(feature) {
+    const dialog = document.getElementById('statCaseDialog');
+    if (!dialog) return;
+    statCaseState.feature = feature || 'all';
+    statCaseState.page = 1;
+    statCaseState.pages = 0;
+    statCaseState.total = 0;
+    const title = document.getElementById('statCaseTitle');
+    if (title) {
+        title.textContent = `${STAT_CARD_FEATURES[statCaseState.feature] || '命中病例'} · 病例明细`;
+    }
+    dialog.hidden = false;
+    dialog.classList.remove('hidden');
+    await loadStatCases();
 }
 
 async function renderStatisticsPage() {
     if (!ensureLogin()) return;
-    const options = await loadAuditFilterOptions();
+    const [options, statOptions] = await Promise.all([loadAuditFilterOptions(), loadStatisticsOptions()]);
     const probeTypes = (options.probe_types || []).map(
         (item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`
     ).join('');
@@ -2248,7 +2502,7 @@ async function renderStatisticsPage() {
                 <div class="section-title">
                     <div>
                         <h3>统计报表</h3>
-                        <p class="muted">按检测时段、探针、人员统计工作量与信号分布；数字口径见各图下方说明。</p>
+                        <p class="muted">按检测时段、探针、人员统计工作量与信号分布；点击上方数字卡片可查看对应病例。</p>
                     </div>
                     <div class="actions">
                         <button type="button" data-back-admin>返回管理台</button>
@@ -2265,7 +2519,7 @@ async function renderStatisticsPage() {
                         <option value="week">按周</option>
                         <option value="month">按月</option>
                     </select></label>
-                    <label>探针名称<input id="statProbeName" type="text" placeholder="支持模糊"></label>
+                    ${comboField('探针名称', 'statProbeName', '输入关键字，按包含匹配')}
                     <label>探针类型<select id="statProbeType"><option value="">全部</option>${probeTypes}</select></label>
                     <label>信号颜色<select id="statSignal">
                         <option value="">全部</option>
@@ -2273,8 +2527,8 @@ async function renderStatisticsPage() {
                         <option value="green">含绿色信号</option>
                         <option value="yellow">含黄色信号</option>
                     </select></label>
-                    <label>检测医生<input id="statDoctor" type="text" placeholder="用户名，精确"></label>
-                    <label>审核人<input id="statReviewer" type="text" placeholder="用户名，精确"></label>
+                    ${comboField('检测医生', 'statDoctor', '选择或输入用户名')}
+                    ${comboField('审核人', 'statReviewer', '选择或输入用户名')}
                     <div class="audit-filter-actions">
                         <button class="primary" type="button" data-stat-search>查询</button>
                         <button type="button" data-stat-days="7">近7天</button>
@@ -2285,6 +2539,21 @@ async function renderStatisticsPage() {
                 <div id="statContent" class="stat-content">正在统计…</div>
             </div>
         </section>
+        <div id="statCaseDialog" class="sample-dialog hidden" hidden>
+            <div class="sample-dialog__panel stat-case-panel" role="dialog" aria-label="病例明细">
+                <div class="sample-dialog__head">
+                    <strong id="statCaseTitle">病例明细</strong>
+                    <button type="button" class="sample-dialog__close" data-close-stat-case aria-label="关闭">×</button>
+                </div>
+                <p class="muted" id="statCaseHint"></p>
+                <div id="statCaseList" class="stat-case-list">正在加载…</div>
+                <div class="audit-pager">
+                    <button type="button" data-stat-case-page="prev">上一页</button>
+                    <span id="statCasePageInfo" class="muted"></span>
+                    <button type="button" data-stat-case-page="next">下一页</button>
+                </div>
+            </div>
+        </div>
     `;
 
     view.querySelector('[data-back-admin]').addEventListener('click', () => setRoute('admin'));
@@ -2337,9 +2606,65 @@ async function renderStatisticsPage() {
     });
     view.querySelectorAll('.audit-filters input').forEach((input) => {
         input.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') loadStatistics();
+            if (event.key !== 'Enter') return;
+            if (event.target.closest('.combo')) return;
+            loadStatistics();
         });
     });
+
+    bindCombo('statProbeName', statOptions.probe_names || [], () => loadStatistics());
+    bindCombo('statDoctor', statOptions.doctors || [], () => loadStatistics());
+    bindCombo('statReviewer', statOptions.reviewers || [], () => loadStatistics());
+
+    const content = document.getElementById('statContent');
+    if (content) {
+        content.addEventListener('click', (event) => {
+            const card = event.target.closest('[data-stat-card]');
+            if (!card) return;
+            openStatCaseDialog(card.dataset.statCard);
+        });
+    }
+
+    const dialog = document.getElementById('statCaseDialog');
+    if (dialog) {
+        dialog.querySelector('[data-close-stat-case]').addEventListener('click', closeStatCaseDialog);
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) closeStatCaseDialog();
+        });
+        dialog.querySelectorAll('[data-stat-case-page]').forEach((button) => {
+            button.addEventListener('click', () => {
+                const delta = button.dataset.statCasePage === 'next' ? 1 : -1;
+                const next = statCaseState.page + delta;
+                if (next < 1 || (statCaseState.pages && next > statCaseState.pages)) return;
+                statCaseState.page = next;
+                loadStatCases();
+            });
+        });
+    }
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && dialog && !dialog.hidden) closeStatCaseDialog();
+    });
+
+    // 窗口宽度变化时按新宽度重绘（图表是像素宽度，否则缩窗后会溢出）
+    if (statResizeHandler) window.removeEventListener('resize', statResizeHandler);
+    let resizeTimer = null;
+    statResizeHandler = () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            const box = document.getElementById('statContent');
+            if (!box || box.dataset.ready !== '1' || !statPageState.data) return;
+            const scroller = document.scrollingElement || document.documentElement;
+            const anchor = scroller ? scroller.scrollTop : 0;
+            box.innerHTML = renderStatisticsBody(statPageState.data, Math.max(560, box.clientWidth - 36));
+            box.querySelectorAll('.stat-chart-box').forEach((node) => {
+                if (node.scrollWidth > node.clientWidth) node.scrollLeft = node.scrollWidth;
+            });
+            if (scroller) {
+                scroller.scrollTop = Math.min(anchor, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+            }
+        }, 200);
+    };
+    window.addEventListener('resize', statResizeHandler);
 
     const end = new Date();
     const start = new Date();
@@ -2349,7 +2674,6 @@ async function renderStatisticsPage() {
     document.getElementById('statEnd').value = statDateTimeInput(end);
     await loadStatistics();
 }
-
 
 async function render() {
     await loadCurrentUser();
