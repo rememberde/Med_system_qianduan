@@ -3540,6 +3540,10 @@ AUDIT_ANNOTATION_ACTION_LABELS = {
     "modify": "修改",
 }
 
+AUDIT_META_ACTION_LABELS = {
+    "audit_export": "导出审计日志",
+}
+
 AUDIT_TARGET_LABELS = {
     "case": "病例",
     "probe": "探针",
@@ -3585,6 +3589,8 @@ def _audit_action_label(category, action, target_type=None):
         if action in ("add", "delete", "modify") and target:
             return "{}{}".format(label, target)
         return label
+    if category == "audit":
+        return AUDIT_META_ACTION_LABELS.get(action, action)
     return action
 
 
