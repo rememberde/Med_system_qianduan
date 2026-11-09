@@ -1,0 +1,21 @@
+# CISD VGDoNet full model R50, end-to-end 30k (match contrast R50 baselines)
+_BASE_: "6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+DESCRIPTION: "CISD VGDoNet full R50 bs2 30k end-to-end, TRAIN_ON_PRED_BOXES=False"
+
+MODEL:
+  WEIGHTS: "detectron2://ImageNetPretrained/MSRA/R-50.pkl"
+  RESNETS:
+    DEPTH: 50
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.005
+  MAX_ITER: 30000
+  STEPS: (24000, 27000)
+  WARMUP_ITERS: 1000
+  CHECKPOINT_PERIOD: 10000
+
+TEST:
+  EVAL_PERIOD: 1000
+  EXPECT_BEST_METRIC: "map"

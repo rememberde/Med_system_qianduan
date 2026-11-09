@@ -1,0 +1,14 @@
+{
+  "checks": [
+    "Core Python entrypoints parse successfully (not executed).",
+    "All three HTML entrypoints resolve local references; referenced JS passes node --check.",
+    "Database export is schema-only: no INSERT/REPLACE statements.",
+    "No known credential disclosure or private-key headers found; repetitive numeric vendor constants are excluded from substring matching. No .env, model weights or QPTIFF files included."
+  ],
+  "limitations": [
+    "Not a clean-machine deployment test; no patient sample, model weights or container images included.",
+    "Current static assets are preserved separately from editable Vue sources; rebuild parity still requires regression testing.",
+    "Historical notes do not supersede current handover documents."
+  ],
+  "files_before_report": 856
+}

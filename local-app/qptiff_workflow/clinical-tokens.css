@@ -1,0 +1,47 @@
+/* Clinical design tokens — shared across workflow SPA, Flask auth, and viewer */
+:root {
+    color-scheme: light;
+
+    --viewer-bg: #eef2f4;
+    --viewer-surface: #ffffff;
+    --viewer-surface-muted: #f5f7f8;
+    --viewer-border: #d8dee3;
+    --viewer-border-soft: #e8ecef;
+    --viewer-text: #1f2a30;
+    --viewer-text-muted: #5b6b73;
+    --viewer-accent: #0f766e;
+    --viewer-accent-hover: #0b5c56;
+    --viewer-accent-soft: #ccfbf1;
+    --viewer-header: #132027;
+    --viewer-header-text: #f3f6f7;
+    --viewer-map-well: #0b1216;
+    --viewer-radius: 10px;
+    --viewer-radius-lg: 14px;
+    --viewer-shadow: 0 1px 2px rgba(15, 23, 27, 0.06);
+    --viewer-shadow-md: 0 8px 24px rgba(15, 23, 27, 0.08);
+
+    /* Semantic status (not brand) */
+    --viewer-success: #047857;
+    --viewer-success-soft: #ecfdf5;
+    --viewer-success-border: #a7f3d0;
+    --viewer-warning: #b45309;
+    --viewer-warning-soft: #fff7ed;
+    --viewer-warning-border: #fed7aa;
+    --viewer-danger: #b91c1c;
+    --viewer-danger-soft: #fef2f2;
+    --viewer-danger-border: #fecaca;
+
+    /* Workflow aliases (legacy var names) */
+    --bg: var(--viewer-bg);
+    --panel: var(--viewer-surface);
+    --line: var(--viewer-border);
+    --text: var(--viewer-text);
+    --muted: var(--viewer-text-muted);
+    --primary: var(--viewer-accent);
+    --green: var(--viewer-success);
+    --amber: var(--viewer-warning);
+    --red: var(--viewer-danger);
+    --soft-blue: var(--viewer-accent-soft);
+    --soft-green: var(--viewer-success-soft);
+    --soft-amber: var(--viewer-warning-soft);
+}

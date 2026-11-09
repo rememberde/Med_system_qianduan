@@ -1,0 +1,12 @@
+_BASE_: "6cisd_all.yaml"
+
+# Stronger regularization for the learned task-uncertainty parameters.
+MODEL:
+  ROI_VGD_MULTI_TASK:
+    PRIOR_REG_WEIGHT: 0.1
+
+# With --bs 2, train_net.py keeps these values unchanged.
+SOLVER:
+  MAX_ITER: 60000
+  STEPS: (48000, 54000)
+  WARMUP_ITERS: 1000

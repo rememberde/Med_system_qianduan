@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>关于我们</title>
+    <!-- Bootstrap CSS -->
+    <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/css/bootstrap.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style_index.css') }}">
+    <style>
+        h1 {
+            text-align: center;
+            margin: 2% auto;
+            width: fit-content;
+            /* 使标题宽度适应内容 */
+            line-height: 60px;
+            /* 与导航栏高度一致 */
+            margin-left: 45%;
+        }
+
+        .content {
+            margin: 0 10%;
+            font-size: 20px;
+            /* 给左右两边留出空隙 */
+        }
+
+        .dot {
+            font-size: 1em;
+            /* 调整原点大小 */
+            margin-right: 10px;
+            /* 原点与文字之间的间距 */
+        }
+    </style>
+</head>
+
+<body>
+    <nav class="navbar navbar-expand-lg navbar-light navbar-custom">
+        <div class="container-fluid">
+            <!-- <a class="navbar-brand" href='{{ url_for("index") }}'>Cell Detection System</a> -->
+            <div class="collapse navbar-collapse d-flex justify-content-between" id="navbarSupportedContent">
+                <ul class="navbar-nav me-auto mb-2 mb-lg-0 navbar-custom">
+                    <li class="nav-item">
+                        <a class="navbar-brand " aria-current="page" href='{{ url_for("index") }}'>Home</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="navbar-brand active" href='{{ url_for("about") }}'>About</a>
+                    </li>
+                </ul>
+                <div id="navbar-user-container" class="d-flex justify-content-center">
+                    <span class="navbar-brand" id="welcome-user">
+                        Welcome, User!
+                    </span>
+                </div>
+                <a class="navbar-brand" href='{{ url_for("logout") }}'>logout</a>
+            </div>
+        </div>
+    </nav>
+
+
+    <div class="container content">
+        <h1>使用须知</h1>
+        <p><span class="dot">&bull;</span>本系统是为方便用户框选标注而开发的系统.</p>
+        <p><span class="dot">&bull;</span>用户需要点击上传文件夹, 进行图像的上传.</p>
+        <p><span class="dot">&bull;</span>图像可以是BMP, JPG等格式.</p>
+        <p><span class="dot">&bull;</span>图像上传后, 在图像上方会显示图像的名称.</p>
+        <p><span class="dot">&bull;</span>用户可以通过鼠标点击 -> 移动 -> 抬起这三步骤框选图像, 并通过Submit Annotations按钮进行框选标注的上传, Show
+            Annotations按钮进行框选结果的展示.</p>
+        <p><span class="dot">&bull;</span>Pre Image以及Next Image按钮可以进行图像的快速切换.在切换图像时, 之前的标注会被清除, 所以请提前上传好标注</p>
+        <p><span class="dot">&bull;</span>当然, 用户也可以将鼠标移动到框选框内, 并通过鼠标右键 Undo Box at Position进行框选的撤销(为了防止用户误触而发生框选,
+            而难以撤销的情况, 设置了框选的最低大小, 若框选太小, 会提示"框太小, 请画大一点",
+            以方便用户对误框选图像的撤销).</p>
+        <p><span class="dot">&bull;</span>上传后显示的图片顺序可能与原始图片的顺序不一致.</p>
+        <p><span class="dot">&bull;</span>不同图像之间的区别主要依赖于图像的名称, 因此, 请勿随意更改图像的名称.</p>
+        <p><span class="dot">&bull;</span>感谢您使用我们的系统，如果您有任何疑问或需要支持，请随时与我们联系！</p>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/script_about.js') }}"></script>
+</body>
+
+</html>

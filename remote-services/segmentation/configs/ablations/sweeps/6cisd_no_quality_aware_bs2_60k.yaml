@@ -1,0 +1,12 @@
+_BASE_: "6cisd_all.yaml"
+
+# Clean ablation: keep QA-ATML but remove quality-aware uncertainty modulation.
+MODEL:
+  ROI_VGD_MULTI_TASK:
+    QUALITY_AWARE_ENABLED: False
+
+# With --bs 2, train_net.py keeps these values unchanged.
+SOLVER:
+  MAX_ITER: 60000
+  STEPS: (48000, 54000)
+  WARMUP_ITERS: 1000

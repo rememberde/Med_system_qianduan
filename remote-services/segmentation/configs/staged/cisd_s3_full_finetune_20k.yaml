@@ -1,0 +1,44 @@
+# CISD staged training — Stage 3: full model finetune with QAR + quality-aware loss
+_BASE_: "../ablations/sweeps/6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+DESCRIPTION: "CISD staged S3 full finetune 20k with QAR"
+
+MODEL:
+  ROI_BOX_HEAD:
+    TRAIN_ON_PRED_BOXES: False
+  ROI_VGD_SDF_QUALITY_RESCORER:
+    ENABLED: True
+    QUALITY_SCORE_THRESH: 0.05
+    RAW_SCORE_AFTER_FILTER: True
+    SDF_SCALE: 4.0
+    SDF_TARGET_MODE: "sign_iou"
+    FUSE_MODE: "mul"
+    FUSE_POWER: 1.0
+    QUALITY_FUSE_MODE: "mul"
+    QUALITY_FUSE_ALPHA: 0.5
+    QUALITY_FUSE_POWER: 1.0
+    NEGATIVE_BG_RATIO: 1.5
+    HARD_NEGATIVE_RATIO: 0.5
+    ZERO_IOU_RATIO: 0.3
+    ZERO_IOU_EPS: 1.0e-3
+    POST_NMS_ENABLED: False
+    POST_NMS_THRESH: 0.4
+    RESCUE_TOPK: 0
+    MIN_QUALITY_THRESH: 0.0
+  ROI_VGD_MULTI_TASK:
+    ENABLED: True
+    QUALITY_AWARE_ENABLED: True
+    QUALITY_GAMMA_INIT: 0.5
+    PRIOR_REG_WEIGHT: 0.1
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.001
+  MAX_ITER: 20000
+  STEPS: (16000, 18000)
+  WARMUP_ITERS: 500
+  CHECKPOINT_PERIOD: 5000
+
+TEST:
+  EVAL_PERIOD: 1000
+  EXPECT_BEST_METRIC: "map"

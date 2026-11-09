@@ -1,0 +1,29 @@
+# CISD staged training — Stage 2: mask + SDF + amodal (freeze ResNet bottom-up)
+_BASE_: "../ablations/sweeps/6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+DESCRIPTION: "CISD staged S2 mask+sdf+amodal 40k, freeze backbone bottom-up"
+
+MODEL:
+  ROI_BOX_HEAD:
+    TRAIN_ON_PRED_BOXES: True
+  ROI_VGD_SDF_QUALITY_RESCORER: {ENABLED: False}
+  ROI_VGD_MULTI_TASK:
+    ENABLED: True
+    QUALITY_AWARE_ENABLED: False
+    PRIOR_REG_WEIGHT: 0.1
+  ROI_VGD_SDF_MIXING:
+    ENABLED: True
+    START_ITER: 3500
+    END_ITER: 7000
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.0025
+  MAX_ITER: 40000
+  STEPS: (32000, 36000)
+  WARMUP_ITERS: 1000
+  CHECKPOINT_PERIOD: 5000
+
+TEST:
+  EVAL_PERIOD: 2000
+  EXPECT_BEST_METRIC: "map"

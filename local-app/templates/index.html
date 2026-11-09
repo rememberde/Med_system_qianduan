@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cell Detection System</title>
+    <!-- <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css" rel="stylesheet">
+    -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/css/bootstrap.min.css">
+    <!--
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+    -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style_index.css') }}">
+    <!-- <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-enhancements.css') }}"> -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <!--
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    -->
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@latest/dist/jspdf.umd.min.js"></script>
+    <!--
+    <script src="https://cdn.jsdelivr.net/npm/jspdf-customfonts@latest/dist/default_vfs.js"></script>
+    -->
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+</head>
+
+<body>
+    <nav class="navbar navbar-expand-lg">
+        <div class="container-fluid">
+            <div class="navbar-wrapper">
+                <!-- 左侧导航链接 -->
+                <div class="nav-links">
+                    <a class="nav-link" href='/home'>
+                        <i class="fas fa-home"></i>
+                        <span>首页</span>
+                    </a>
+                    <a class="nav-link" href='{{ url_for("about") }}'>
+                        <i class="fas fa-info-circle"></i>
+                        <span>关于</span>
+                    </a>
+                </div>
+
+                <!-- 中间标题 -->
+                <div class="nav-brand">
+                    <i class="fas fa-microscope"></i>
+                    <span>细胞检测系统</span>
+                </div>
+
+                <!-- 右侧用户菜单 -->
+                <div class="nav-user">
+                    <div class="dropdown">
+                        <button class="user-dropdown" type="button" data-bs-toggle="dropdown">
+                            <i class="fas fa-user-circle"></i>
+                            <span id="welcome-user">user</span>
+                            <i class="fas fa-chevron-down"></i>
+                        </button>
+                        <ul class="dropdown-menu">
+                            <li>
+                                <a class="dropdown-item" href='{{url_for("logout")}}'>
+                                    <i class="fas fa-sign-out-alt"></i>
+                                    退出登录
+                                </a>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+    <div class="container-fluid mt-0">
+        <div class="row">
+            <div class="col-10" >
+                <div class="mb-3 text-center" style="color: red; font-weight: bold; margin-bottom: 5px; font-size: 20px;" id="imageName">
+                </div>
+                
+                <!-- 添加工具栏 -->
+                <div class="image-toolbar">
+                
+                
+            
+                    
+                    
+                    <button class="tool-btn" id="redFilterBtn" title="红色滤波">
+                        <i class="fas fa-adjust"></i> 
+                        <span>红色滤波</span>
+                    </button>
+                    <button class="tool-btn" id="greenFilterBtn" title="绿色滤波">
+                        <i class="fas fa-adjust"></i>
+                        <span>绿色滤波</span>
+                    </button>
+                    <button class="tool-btn" id="blueFilterBtn" title="蓝色滤波">
+                        <i class="fas fa-adjust"></i>
+                        <span>蓝色滤波</span>
+                    </button>
+                    <!--
+                    <button class="tool-btn" id="brightAdjustBtn" title="亮度调节">
+                        <i class="fas fa-sun"></i>
+                        <span>亮度调节</span>
+                    </button>
+                    -->
+                    <button class="tool-btn" id="preprossing1Btn" title="预处理1">
+                        <i class="fas fa-magic"></i>
+                        <span>预处理1</span>
+                    </button>
+                    <button class="tool-btn" id="preprossing2Btn" title="预处理2">
+                        <i class="fas fa-magic"></i>
+                        <span>预处理2</span>
+                    </button>
+                    
+                    <button class="tool-btn" id="contrastBtn" title="对比">
+                        <i class="fas fa-adjust"></i>
+                        <span>对比</span>
+                    </button>
+                    <div class="tool-divider"></div>
+                    <button class="tool-btn" id="drawReactBtn" title="绘制矩形">
+                        <i class="far fa-square"></i>
+                        <span>矩形绘制</span>
+                    </button>
+                    <button class="tool-btn" id="rectDetect" title="矩形预检测">
+                        <i class="fas fa-eye"></i>
+                        <span>矩形预检测</span>
+                    </button>
+                    <button class="tool-btn" id="submitAnnotationsBtn" title="保存矩形数据">
+                        <i class="fas fa-save"></i>
+                        <span>保存矩形数据</span>
+                    </button>
+                    <button class="tool-btn" id="showAnnotationsBtn" title="展示矩形数据">
+                        <i class="fas fa-eye"></i>
+                        <span>展示矩形数据</span>
+                    </button>
+                    <div class="tool-divider"></div>
+                    <button class="tool-btn" id="drawPolygonbtn" title="绘制多边形">
+                        <i class="fas fa-draw-polygon"></i>
+                        <span>多边形绘制</span>
+                    </button>
+                    <button class="tool-btn" id="detect" title="多边形预检测">
+                        <i class="fas fa-eye"></i>
+                        <span>多边形预检测</span>
+                    </button>
+                    <button class="tool-btn" id="submitPolygonsBtn" title="保存多边形数据">
+                        <i class="fas fa-save"></i>
+                        <span>保存多边形数据</span>
+                    </button>
+                    <button class="tool-btn" id="showPolygonsBtn" title="展示多边形数据">
+                        <i class="fas fa-eye"></i>
+                        <span>展示多边形数据</span>
+                    </button>
+
+                    <button class="tool-btn" id="chromosomeDetectionBtn" title="染色体检测">
+                        <i class="fas fa-eye"></i>
+                        <span>细胞检测</span>
+                    </button>
+
+                    <button class="tool-btn" id="regionFilterBtn" title="区域筛选">
+                        <i class="fas fa-adjust"></i>
+                        <span>区域筛选</span>
+                    </button>
+
+                    <button class="tool-btn" id="exportReport" title="导出报告">
+                        <i class="fas fa-eye"></i>
+                        <span>导出报告</span>
+                    </button>
+                </div>
+
+                <div class="d-flex justify-content-center align-items-center position-relative">
+                    <button id="preImageBtn" class="arrow-btn left-arrow" title="上一张图片">
+                        <i class="fas fa-angle-double-left"></i>
+                    </button>
+                    
+                    <div class="canvas-container">
+                        <canvas id="canvas"></canvas>
+                        
+                        <!-- 上半部分：上传区域 -->
+                        <div id="upload-section" class="upload-section">
+                            <div id="upload-placeholder" class="upload-placeholder">
+                                <label for="folderUpload" class="upload-btn">
+                                    <input type="file" multiple id="folderUpload" class="form-control mb-2">
+                                    <i class="fas fa-cloud-upload-alt"></i>
+                                    <span>点击上传图片</span>
+                                </label>
+                            </div>
+                        </div>
+                        
+                        <!-- 下半部分：示例图片区域 -->
+                        <div id="sample-images-section" class="sample-images-section">
+                            <h5>示例图片</h5>
+                            <div class="sample-images-grid">
+                                {% for img in ['24-32908-110.jpg', '24-32908-80.jpg', '24-32908-89.jpg', '24-32908-122.jpg', '24-32908-194.jpg', '24-32908-278.jpg'] %}
+                                <img src="{{ url_for('static', filename='images/samples/' + img) }}" 
+                                     class="sample-img" alt="示例图片" onclick="window.annotationApp.imgManager.selectSampleImage(this)">
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <button id="nextImageBtn" class="arrow-btn right-arrow" title="下一张图片">
+                        <i class="fas fa-angle-double-right"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="col-2 right-panel">
+                <!-- 文件选择区域 -->
+                <div class="file-selector-container">
+                    <select id="imageSelector" class="file-selector">
+                        <option value="" disabled selected>选择文件</option>
+                    </select>
+                </div>
+                
+                <!-- 标签列表区域 -->
+                <div class="labels-container">
+                    <div id="labelItem" class="labels-header">
+                        <i class="fas fa-tags"></i>
+                        <span>标签列表</span>
+                    </div>
+                    <div class="labels-content" id="labelsShow">
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- 矩形区域 -->
+    <div id="context-menu-rect" class="context-menu">
+        <div class="context-menu-item">
+            <button id="modifyRectLabelBtn" class="context-btn" data-bs-toggle="modal" data-bs-target="#myModal">
+                <i class="fas fa-edit"></i>
+                <span>修改标签</span>
+            </button>
+        </div>
+        <div class="context-menu-item">
+            <button id="undoBoxBtn" class="context-btn">
+                <i class="fas fa-trash-alt"></i>
+                <span>删除矩形</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 标签区域 -->
+    <div id="context-menu-labels" class="context-menu">
+        <div class="context-menu-item">
+            <button id="modifyBtn" class="context-btn" data-bs-toggle="modal" data-bs-target="#myModal">
+                <i class="fas fa-edit"></i>
+                <span>修改标签</span>
+            </button>
+        </div>
+        <div class="context-menu-item">
+            <button id="undoGraphBtn" class="context-btn">
+                <i class="fas fa-trash-alt"></i>
+                <span>删除标注</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 多边形区域 -->
+    <div id="context-menu-polygons" class="context-menu">
+        <div class="context-menu-item">
+            <button id="modifyLabelBtn" class="context-btn" data-bs-toggle="modal" data-bs-target="#myModal">
+                <i class="fas fa-edit"></i>
+                <span>修改标签</span>
+            </button>
+        </div>
+        <div class="context-menu-item">
+            <button id="undoPolygonBtn" class="context-btn">
+                <i class="fas fa-trash-alt"></i>
+                <span>删除多边形</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 修改标签模态框 -->
+    <div class="modal" id="myModal" tabindex="-1" role="dialog" aria-labelledby="modalTitle" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <div class="modal-content">
+                <!-- 顶部 -->
+                <div class="modal-header" style="display: flex; justify-content: center; width: 100%;">
+                    <div class="modal-title" style="font-size: 18px;">修改标签</div>
+                </div>
+                <!-- 身体 -->
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <input type="text" class="form-control" id="tagInput" placeholder="请输入标签">
+                    </div>
+                    <div id="modal-body"></div>
+                </div>
+                <!-- 尾部 -->
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-danger" data-bs-dismiss="modal" id="saveButton">保存</button>
+                    <button type="button" class="btn btn-danger" data-bs-dismiss="modal" id="closeButton">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/js/bootstrap.bundle.min.js"></script>
+    <script type="module" src="{{ url_for('static', filename='js/script_index.mjs') }}"></script>
+    <!-- <script src="https://cdn.jsdelivr.net/npm/caman@5.0.1/dist/caman.min.js"></script> -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/camanjs/4.1.2/caman.full.min.js"></script>
+</body>
+
+</html>
+

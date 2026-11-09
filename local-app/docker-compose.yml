@@ -1,0 +1,198 @@
+version: '3.8'
+
+
+
+services:
+
+  mysql:
+
+    image: crpi-mdau1pi02z1du6gp.cn-shanghai.personal.cr.aliyuncs.com/cdut/project:mysql-v2
+
+    container_name: mysql
+
+    environment:
+
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-changeme}
+
+      MYSQL_DATABASE: ${DB_NAME:-cell}
+
+    # ❌ 移除对外端口映射，只暴露内部端口
+
+    expose:
+
+      - "3306"
+
+    volumes:
+
+      - ./db/schema-only.sql:/docker-entrypoint-initdb.d/init.sql
+
+      - mysql_data:/var/lib/mysql
+
+    networks:
+
+      - app-network
+
+    restart: unless-stopped
+
+
+
+  flask-app:
+
+    # build:
+
+    #   context: .
+
+    #   dockerfile: Dockerfile
+
+    image: crpi-mdau1pi02z1du6gp.cn-shanghai.personal.cr.aliyuncs.com/cdut/project:v14
+
+    container_name: flask-app
+
+    # 移除对外端口映射，只暴露内部端口
+
+    expose:
+
+      - "5200"  # ✅ 改为5200端口
+
+    depends_on:
+
+      - mysql
+
+    environment:
+
+      DB_HOST: mysql
+
+      DB_USER: ${DB_USER:-root}
+
+      DB_USERNAME: ${DB_USER:-root}
+
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+
+      DB_NAME: ${DB_NAME:-cell}
+
+      DB_DBNAME: ${DB_NAME:-cell}
+
+      FLASK_ENV: ${FLASK_ENV:-production}
+
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+
+      QPTIFF_ADMIN_USERNAME: ${QPTIFF_ADMIN_USERNAME:-qptiff_admin}
+
+      QPTIFF_ADMIN_PASSWORD: ${QPTIFF_ADMIN_PASSWORD:-}
+
+      QPTIFF_SEED_PASSWORD: ${QPTIFF_SEED_PASSWORD:-}
+
+      QPTIFF_SUBMITTER_USERNAME: ${QPTIFF_SUBMITTER_USERNAME:-qptiff1}
+
+      QPTIFF_DOCTOR_USERNAME: ${QPTIFF_DOCTOR_USERNAME:-qptiff2}
+
+      QPTIFF_REVIEWER_USERNAME: ${QPTIFF_REVIEWER_USERNAME:-qptiff3}
+
+      MICROSERVICE_TIMEOUT: ${MICROSERVICE_TIMEOUT:-900}
+
+      CAMPUS_SOCKS_PROXY_URL: ${CAMPUS_SOCKS_PROXY_URL:-socks5://easyconnect_cell:1080}
+
+      MODELSCOPE_ACCESS_TOKEN: ${MODELSCOPE_ACCESS_TOKEN:-}
+
+      MODELSCOPE_MODEL: ${MODELSCOPE_MODEL:-Qwen/Qwen3.5-27B}
+
+    networks:
+
+      - app-network
+
+    restart: unless-stopped
+
+    volumes:
+
+      - ./uploads:/app/uploads
+
+      - ./datasets:/app/datasets
+
+      - ./static/uploads:/app/static/uploads
+
+      - .:/app  # ✅ 添加代码卷挂载
+
+
+
+  nginx:
+
+    image: crpi-mdau1pi02z1du6gp.cn-shanghai.personal.cr.aliyuncs.com/cdut/project:nginx-v3
+
+    container_name: nginx
+
+    ports:
+
+      - "8081:80"
+
+    volumes:
+
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf
+
+      - ./dist:/usr/share/nginx/html/qptiff_tile
+
+      - ./qptiff_workflow:/usr/share/nginx/html/qptiff_workflow
+
+      - ./dist_wy:/usr/share/nginx/html/flow_cyto_study
+
+      
+
+      # - ./static:/usr/share/nginx/html/static
+
+    depends_on:
+
+      - flask-app
+
+    networks:
+
+      - app-network
+
+    restart: unless-stopped
+
+
+
+  easyconnect:
+
+    image: crpi-mdau1pi02z1du6gp.cn-shanghai.personal.cr.aliyuncs.com/cdut/project:easyconnect_docker
+
+    container_name: easyconnect_cell
+
+    restart: unless-stopped
+
+    privileged: true
+
+    cap_add:
+
+      - NET_ADMIN
+
+    devices:
+
+      - /dev/net/tun
+
+    environment:
+
+      - EC_VER=${EC_VER:-7.6.8}
+
+      - CLI_OPTS=${CLI_OPTS:-}
+
+    ports:
+
+      - "127.0.0.1:1080:1080"
+
+    networks:
+
+      - app-network
+
+
+
+networks:
+
+  app-network:
+
+    driver: bridge
+
+
+
+volumes:
+
+  mysql_data:
+

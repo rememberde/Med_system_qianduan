@@ -1,0 +1,2525 @@
+from flask import Flask, render_template, request, jsonify , redirect, url_for, session, send_file
+import os  
+import json   
+import re
+import base64
+from datetime import datetime, timezone
+from config import BaseConfig
+from werkzeug.security import generate_password_hash, check_password_hash  
+from utils.utils_data import get_date_and_makedir  
+from utils.mask_generation import get_mask
+from utils.mask_to_polygons_yolo import mask_to_polygons
+from PIL import Image, ImageOps, ImageEnhance, ImageDraw
+from utils.get_donet_results import get_donet_results
+import numpy as np
+import io
+from io import BytesIO
+import cv2
+import requests
+import time
+import uuid
+import zipfile
+from threading import Lock
+from sqlalchemy import inspect, text
+from shapely.geometry import Polygon
+from rtree import index as _index
+try:
+    import fitz
+except ImportError:
+    fitz = None
+
+from models_tables import (
+    db,
+    AdminTable,
+    UserTable,
+    AwaitTable,
+    RoleTable,
+    UserRoleTable,
+    AwaitRoleTable,
+    QptiffUserTable,
+    QptiffAwaitTable,
+    QptiffWorkflowCaseTable,
+    QptiffNotificationTable,
+    InfoTable,
+    InfoRectTable,
+    InfoPolygonsTable,
+)
+from models_tables import MaskTable, PictureTable, YoloRectTable, YoloPolygonsTable, CoordinateRectTable, CoordinatePolygonsTable
+from utils.image_processor import ImageProcessor
+from campus_proxy import register_campus_proxy_routes
+from campus_network import campus_proxies
+# import mimetypes
+# # # 防止es6语法报错
+# mimetypes.add_type("application/javascript", ".mjs", True)
+
+app = Flask(__name__)  
+logger = app.logger
+
+# 会话密钥必须来自环境变量 / .env，禁止硬编码
+_secret = os.environ.get("SECRET_KEY") or os.environ.get("FLASK_SECRET_KEY") or ""
+if not _secret:
+    if (os.environ.get("FLASK_ENV") or "").lower() == "production":
+        raise RuntimeError(
+            "缺少 SECRET_KEY：请在 .env 中设置 SECRET_KEY（可用 python -c \"import secrets; print(secrets.token_urlsafe(48))\" 生成）"
+        )
+    _secret = "dev-only-insecure-secret"
+    logger.warning("SECRET_KEY 未配置，开发环境使用临时密钥；生产环境必须写入 .env")
+app.secret_key = _secret
+app.config.from_object(BaseConfig)
+if _secret:
+    app.config["SECRET_KEY"] = _secret
+db.init_app(app)
+image_processor = ImageProcessor()
+MICROSERVICE_TIMEOUT = int(os.getenv("MICROSERVICE_TIMEOUT", "900"))
+FLUORESCENCE_SERVICE_URL = os.getenv(
+    "FLUORESCENCE_SERVICE_URL",
+    "http://172.27.111.135:5202",
+).rstrip("/")
+SEGMENTATION_SERVICE_URL = os.getenv(
+    "SEGMENTATION_SERVICE_URL",
+    "http://172.27.111.135:15201",
+).rstrip("/")
+MODELSCOPE_API_URL = os.getenv(
+    "MODELSCOPE_API_URL",
+    "https://api-inference.modelscope.cn/v1/chat/completions",
+)
+MODELSCOPE_MODEL = os.getenv(
+    "MODELSCOPE_MODEL",
+    "Qwen/Qwen3.5-27B",
+)
+
+WORKFLOW_CJK_FONT = os.path.join(app.root_path, "static", "fonts", "STZHONGS.TTF")
+if not os.path.exists(WORKFLOW_CJK_FONT):
+    for candidate in (
+        os.path.join(app.root_path, "static", "fonts", "hei.TTF"),
+        os.path.join(app.root_path, "qptiff_workflow", "viewer", "hei.TTF"),
+        os.path.join(app.root_path, "static", "fonts", "test.ttf"),
+    ):
+        if os.path.exists(candidate):
+            WORKFLOW_CJK_FONT = candidate
+            break
+
+ROLE_LABELS = {
+    "submitter": "送检人员",
+    "doctor": "医生",
+    "reviewer": "审核人员",
+    "admin": "管理员",
+}
+
+ROLE_DESCRIPTIONS = {
+    "submitter": "上传病历、提交送检单并查看进度",
+    "doctor": "接收送检任务、完成判读并生成报告",
+    "reviewer": "审核报告、签字并完成归档",
+    "admin": "审批账户、维护基础配置",
+}
+
+ROLE_OPTIONS = [
+    ("submitter", "送检人员"),
+    ("doctor", "医生"),
+    ("reviewer", "审核人员"),
+    ("admin", "管理员"),
+]
+
+def normalize_role(role_code):
+    if not role_code:
+        return "submitter"
+    role_code = role_code.strip().lower()
+    if role_code == "user":
+        return "submitter"
+    return role_code if role_code in ROLE_LABELS else "submitter"
+
+
+def get_role_label(role_code):
+    return ROLE_LABELS.get(normalize_role(role_code), "送检人员")
+
+
+def get_role_description(role_code):
+    return ROLE_DESCRIPTIONS.get(normalize_role(role_code), "")
+
+
+def _call_modelscope_ai(payload):
+    token = os.environ.get("MODELSCOPE_ACCESS_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("MODELSCOPE_ACCESS_TOKEN is not configured")
+
+    response = requests.post(
+        MODELSCOPE_API_URL,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=int(os.getenv("MODELSCOPE_TIMEOUT", "90")),
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(response.text[:1000] or f"HTTP {response.status_code}")
+    return response.json()
+
+
+def get_user_role(username):
+    if not username:
+        return None
+    if db.session.query(AdminTable).filter_by(username=username).first():
+        return "admin"
+    role_code = UserRoleTable.get_role_code_by_username(username)
+    if role_code:
+        return normalize_role(role_code)
+    if db.session.query(UserTable).filter_by(username=username).first():
+        return "submitter"
+    return None
+
+
+def get_session_role():
+    return normalize_role(session.get("role"))
+
+
+def seed_default_roles():
+    for role_code, role_name in ROLE_OPTIONS:
+        role = db.session.query(RoleTable).filter_by(role_code=role_code).first()
+        if not role:
+            db.session.add(
+                RoleTable(
+                    role_code=role_code,
+                    role_name=role_name,
+                    role_desc=get_role_description(role_code),
+                )
+            )
+    db.session.commit()
+
+
+def _ensure_qptiff_user(username, password, role_code):
+    """Create a workflow user if missing. Does not update existing passwords."""
+    username = (username or "").strip()
+    password = (password or "").strip()
+    role_code = (role_code or "").strip()
+    if not username or not password or not role_code:
+        return False
+    existing = QptiffUserTable.query.filter_by(username=username).first()
+    if existing:
+        return False
+    db.session.add(
+        QptiffUserTable(
+            username=username,
+            password=generate_password_hash(password),
+            role_code=role_code,
+        )
+    )
+    db.session.commit()
+    logger.info("已创建工作流账号: %s (%s)", username, role_code)
+    return True
+
+
+def seed_qptiff_admin():
+    username = os.getenv("QPTIFF_ADMIN_USERNAME", "qptiff_admin").strip() or "qptiff_admin"
+    password = (os.getenv("QPTIFF_ADMIN_PASSWORD") or "").strip()
+    if not password:
+        logger.warning(
+            "未设置 QPTIFF_ADMIN_PASSWORD，跳过管理员种子账号创建；请在 .env 中配置后重启"
+        )
+        return
+    _ensure_qptiff_user(username, password, "admin")
+
+
+def seed_qptiff_pilot_users():
+    """Seed submitter/doctor/reviewer accounts for first deploy (create-if-missing)."""
+    password = (os.getenv("QPTIFF_SEED_PASSWORD") or "").strip()
+    if not password:
+        logger.warning(
+            "未设置 QPTIFF_SEED_PASSWORD，跳过 qptiff1/2/3 种子账号；请在 .env 中配置后重启"
+        )
+        return
+    accounts = [
+        (os.getenv("QPTIFF_SUBMITTER_USERNAME", "qptiff1"), "submitter"),
+        (os.getenv("QPTIFF_DOCTOR_USERNAME", "qptiff2"), "doctor"),
+        (os.getenv("QPTIFF_REVIEWER_USERNAME", "qptiff3"), "reviewer"),
+    ]
+    for username, role_code in accounts:
+        _ensure_qptiff_user(username, password, role_code)
+
+
+def ensure_qptiff_workflow_schema():
+    inspector = inspect(db.engine)
+    table_name = QptiffWorkflowCaseTable.__tablename__
+    if table_name in inspector.get_table_names():
+        existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
+        required_columns = {
+            "assigned_doctor_username": "VARCHAR(45)",
+            "assigned_reviewer_username": "VARCHAR(45)",
+            "probe_name": "VARCHAR(256)",
+            "probe_type": "VARCHAR(64)",
+            "probe_normal_signal": "VARCHAR(64)",
+            "workflow_pdf_path": "VARCHAR(512)",
+            "reject_reason": "TEXT",
+            "history_json": "TEXT",
+        }
+        for column_name, column_type in required_columns.items():
+            if column_name not in existing_columns:
+                db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
+        db.session.commit()
+
+    if QptiffNotificationTable.__tablename__ not in inspector.get_table_names():
+        try:
+            QptiffNotificationTable.__table__.create(db.engine, checkfirst=True)
+        except Exception as err:
+            print("创建消息通知表失败:", err)
+
+
+def _as_utc(dt):
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _isoformat_utc(dt):
+    """Serialize naive UTC datetimes with Z so browsers convert correctly."""
+    utc_dt = _as_utc(dt)
+    if utc_dt is None:
+        return ""
+    return utc_dt.isoformat().replace("+00:00", "Z")
+
+
+def _create_notification(case_id, recipient_username, sender_username, role_code, type_, title, message):
+    if not recipient_username:
+        return
+    try:
+        notif = QptiffNotificationTable(
+            case_id=case_id,
+            recipient_username=recipient_username,
+            sender_username=sender_username or "system",
+            role_code=role_code or "",
+            type=type_,
+            title=title,
+            message=message,
+            is_read=False,
+            created_at=datetime.utcnow(),
+        )
+        db.session.add(notif)
+    except Exception as exc:
+        print("创建通知提示失败:", exc)
+
+
+def _append_case_history(case_row, actor_username, action, note=""):
+    history = _json_loads_safe(case_row.history_json, default=[])
+    if not isinstance(history, list):
+        history = []
+    history.append({
+        "actor": actor_username,
+        "action": action,
+        "note": note,
+        "timestamp": _isoformat_utc(datetime.utcnow()),
+    })
+    case_row.history_json = json.dumps(history, ensure_ascii=False)
+
+
+def get_qptiff_session_role():
+    return normalize_role(session.get("qptiff_role"))
+
+
+def require_qptiff_login():
+    return bool(session.get("qptiff_username"))
+
+
+def _json_loads_safe(raw, default=None):
+    if default is None:
+        default = {}
+    if not raw:
+        return default
+    try:
+        parsed = json.loads(raw)
+        return parsed if (isinstance(parsed, (dict, list))) else default
+    except Exception:
+        return default
+
+
+def _serialize_workflow_case(case_row):
+    if not case_row:
+        return None
+    return {
+        "case_id": case_row.case_id,
+        "submitter_username": case_row.submitter_username,
+        "assigned_doctor_username": case_row.assigned_doctor_username or "",
+        "assigned_reviewer_username": case_row.assigned_reviewer_username or "",
+        "pathology_no": case_row.pathology_no or "",
+        "patient_name": case_row.patient_name or "",
+        "gender": case_row.gender or "",
+        "age": case_row.age or "",
+        "outpatient_no": case_row.outpatient_no or "",
+        "bed_no": case_row.bed_no or "",
+        "sample_id": case_row.sample_id or "",
+        "probe_name": case_row.probe_name or "",
+        "probe_type": case_row.probe_type or "",
+        "probe_normal_signal": case_row.probe_normal_signal or "",
+        "submit_doctor": case_row.submit_doctor or "",
+        "medical_pdf_name": case_row.medical_pdf_name or "",
+        "medical_pdf_fields": _json_loads_safe(case_row.medical_pdf_fields_json),
+        "workflow_pdf_path": case_row.workflow_pdf_path or "",
+        "qptiff_name": case_row.qptiff_name or "",
+        "qptiff_md5": case_row.qptiff_md5 or "",
+        "qptiff_meta": _json_loads_safe(case_row.qptiff_meta_json),
+        "signatures": _json_loads_safe(case_row.signatures_json),
+        "reject_reason": case_row.reject_reason or "",
+        "history": _json_loads_safe(case_row.history_json, default=[]),
+        "status": case_row.status or "submitted",
+        "created_at": _isoformat_utc(case_row.created_at),
+        "updated_at": _isoformat_utc(case_row.updated_at),
+    }
+
+
+def _get_latest_workflow_case():
+    return QptiffWorkflowCaseTable.query.order_by(QptiffWorkflowCaseTable.case_id.desc()).first()
+
+
+def _workflow_case_query_for_current_user():
+    role_code = get_qptiff_session_role()
+    username = session.get("qptiff_username")
+    query = QptiffWorkflowCaseTable.query
+    if role_code == "submitter":
+        return query.filter_by(submitter_username=username)
+    if role_code == "doctor":
+        return query.filter_by(assigned_doctor_username=username)
+    if role_code == "reviewer":
+        # 退回给医生后，从审核工作台移除；医生重新转交后 status 会回到 assigned_reviewer
+        return query.filter_by(assigned_reviewer_username=username).filter(
+            QptiffWorkflowCaseTable.status != "rejected_to_doctor"
+        )
+    if role_code == "admin":
+        return query
+    return query.filter(text("1=0"))
+
+
+def _get_workflow_case_for_current_user(case_id=None):
+    query = _workflow_case_query_for_current_user()
+    if case_id:
+        return query.filter_by(case_id=case_id).first()
+    return query.order_by(QptiffWorkflowCaseTable.case_id.desc()).first()
+
+
+def _get_workflow_signature_payload(case_row):
+    case_data = _serialize_workflow_case(case_row)
+    signatures = case_data.get("signatures") if case_data else {}
+    return {
+        "case": case_data,
+        "signatures": signatures or {},
+    }
+
+
+def _save_workflow_signature_file(role_code, signature, case_key):
+    data_url = signature.get("dataUrl") or ""
+    match = re.match(r"^data:image/(png|jpeg|jpg);base64,(.+)$", data_url, re.IGNORECASE)
+    if not match:
+        return signature
+
+    ext = "jpg" if match.group(1).lower() in {"jpg", "jpeg"} else "png"
+    safe_role = re.sub(r"[^a-zA-Z0-9_-]+", "_", role_code)
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(case_key or int(time.time() * 1000)))
+    file_name = f"{safe_key}_{safe_role}_{int(time.time() * 1000)}.{ext}"
+    relative_dir = os.path.join("uploads", "qptiff_workflow_signatures")
+    absolute_dir = os.path.join(app.root_path, "static", relative_dir)
+    os.makedirs(absolute_dir, exist_ok=True)
+    file_path = os.path.join(absolute_dir, file_name)
+    with open(file_path, "wb") as target:
+        target.write(base64.b64decode(match.group(2)))
+
+    return {
+        **signature,
+        "filePath": f"/static/uploads/qptiff_workflow_signatures/{file_name}",
+    }
+
+
+def _load_workflow_signature_image(signature):
+    if not signature:
+        return None
+    file_path = normalize_pdf_value(signature.get("filePath"))
+    if file_path.startswith("/static/"):
+        abs_path = os.path.join(app.root_path, file_path.lstrip("/"))
+        if os.path.exists(abs_path):
+            try:
+                with open(abs_path, "rb") as source:
+                    return source.read()
+            except Exception:
+                pass
+    data_url = signature.get("dataUrl") or ""
+    match = re.match(r"^data:image/(png|jpeg|jpg);base64,(.+)$", data_url, re.IGNORECASE)
+    if not match:
+        return None
+    try:
+        return base64.b64decode(match.group(2))
+    except Exception:
+        return None
+
+
+def _workflow_report_file_name(case_id):
+    return f"qptiff_workflow_case_{case_id}.pdf"
+
+
+def _workflow_report_public_path(case_id):
+    abs_path = _workflow_report_abs_path(case_id)
+    rel = os.path.relpath(abs_path, os.path.join(app.root_path, "static")).replace("\\", "/")
+    return f"/static/{rel}"
+
+
+def _workflow_report_abs_path(case_id):
+    """Prefer the on-disk PDF if present; default to the doctor-transfer path."""
+    primary = os.path.join(
+        app.root_path,
+        "static",
+        "uploads",
+        "workflow_reports",
+        f"case_{case_id}_report.pdf",
+    )
+    legacy = os.path.join(
+        app.root_path,
+        "static",
+        "uploads",
+        "qptiff_workflow_reports",
+        _workflow_report_file_name(case_id),
+    )
+    if os.path.exists(primary):
+        return primary
+    if os.path.exists(legacy):
+        return legacy
+    return primary
+
+
+def _save_workflow_report_pdf(case_row):
+    pdf_bytes = _build_workflow_report_pdf(case_row)
+    abs_path = _workflow_report_abs_path(case_row.case_id)
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    with open(abs_path, "wb") as target:
+        target.write(pdf_bytes)
+    case_row.workflow_pdf_path = _workflow_report_public_path(case_row.case_id)
+    return case_row.workflow_pdf_path
+
+
+def _update_existing_pdf_with_signature(case_row, role_code):
+    if fitz is None:
+        return False
+    abs_path = _workflow_report_abs_path(case_row.case_id)
+    if not os.path.exists(abs_path):
+        return False
+    try:
+        signatures = _json_loads_safe(case_row.signatures_json)
+        sig = signatures.get(role_code)
+        if not sig:
+            return True
+        sig_bytes = _load_workflow_signature_image(sig)
+        if not sig_bytes:
+            return True
+
+        doc = fitz.open(abs_path)
+        # Prefer exact column labels from jsPDF; avoid short ambiguous matches first.
+        role_labels = {
+            "submitter": ["送检人员:", "送检人员"],
+            "doctor": ["医生:", "医生"],
+            "reviewer": ["审核人员:", "审核人员"],
+        }
+        labels = role_labels.get(role_code, ["审核人员:", "审核人员"])
+
+        target_page = None
+        target_rect = None
+
+        for page in reversed(doc):
+            for label in labels:
+                rects = page.search_for(label)
+                if rects:
+                    target_page = page
+                    target_rect = rects[-1]
+                    break
+            if target_rect:
+                break
+
+        if target_page and target_rect:
+            # 签名画在标签下方，贴合前端 jsPDF 三列签名排版
+            box = fitz.Rect(
+                target_rect.x0,
+                target_rect.y1 + 2,
+                target_rect.x0 + 90,
+                target_rect.y1 + 42,
+            )
+            target_page.insert_image(box, stream=sig_bytes, keep_proportion=True, overlay=True)
+        else:
+            page = doc[-1]
+            page_w = page.rect.width
+            page_h = page.rect.height
+            box = fitz.Rect(page_w - 200, page_h - 90, page_w - 30, page_h - 20)
+            page.insert_image(box, stream=sig_bytes, keep_proportion=True, overlay=True)
+
+        temp_path = abs_path + ".tmp.pdf"
+        doc.save(temp_path)
+        doc.close()
+        os.replace(temp_path, abs_path)
+        case_row.workflow_pdf_path = _workflow_report_public_path(case_row.case_id)
+        return True
+    except Exception as exc:
+        print("更新已有 PDF 签名失败:", exc)
+        return False
+
+
+def _build_workflow_report_pdf(case_row):
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is not installed")
+
+    case = _serialize_workflow_case(case_row) or {}
+    signatures = case.get("signatures") or {}
+    page_width = 595
+    page_height = 842
+    margin = 40
+    left = margin
+    right = page_width - margin
+    y = 42
+    line_gap = 18
+
+    doc = fitz.open()
+    page = doc.new_page(width=page_width, height=page_height)
+
+    def text_kwargs(size=10.5, color=(0, 0, 0)):
+        return {
+            "fontsize": size,
+            "fontname": "china-s",
+            "color": color,
+        }
+
+    def textbox_kwargs(size=10.5, color=(0, 0, 0), align=0):
+        kwargs = text_kwargs(size=size, color=color)
+        kwargs["align"] = align
+        return kwargs
+
+    def ensure_page(height=80):
+        nonlocal page, y
+        if y + height > page_height - 48:
+            page = doc.new_page(width=page_width, height=page_height)
+            y = 42
+            page.insert_textbox(
+                fitz.Rect(left, 22, right, 44),
+                "审核归档报告",
+                **textbox_kwargs(size=17, align=1),
+            )
+            y = 54
+
+    def draw_title():
+        nonlocal y
+        page.insert_textbox(
+            fitz.Rect(left, 20, right, 42),
+            "审核归档报告",
+            **textbox_kwargs(size=18, align=1),
+        )
+        page.insert_textbox(
+            fitz.Rect(left, 46, right, 64),
+            "Qptiff Workflow",
+            **textbox_kwargs(size=11, align=1),
+        )
+        y = 78
+
+    def draw_text(label, value):
+        nonlocal y
+        ensure_page(line_gap + 4)
+        page.insert_text(
+            (left, y),
+            f"{label}: {value or ''}",
+            **text_kwargs(size=10.5),
+        )
+        y += line_gap
+
+    def draw_box(title, signature, placeholder):
+        nonlocal y
+        ensure_page(92)
+        box_top = y + 2
+        page.insert_text((left, box_top), f"{title}：", **text_kwargs(size=11))
+        box = fitz.Rect(left + 80, box_top - 8, right, box_top + 58)
+        sig_bytes = _load_workflow_signature_image(signature)
+        if sig_bytes:
+            page.insert_image(box, stream=sig_bytes, keep_proportion=True, overlay=True)
+        else:
+            page.insert_textbox(
+                box,
+                placeholder,
+                **textbox_kwargs(size=11, color=(0.62, 0.64, 0.68), align=1),
+            )
+        y = box.y1 + 18
+
+    draw_title()
+    page.insert_text((left, y), "一、病例信息", **text_kwargs(size=12))
+    y += 20
+    draw_text("病例编号", case.get("case_id"))
+    draw_text("患者姓名", case.get("patient_name") or "未填写")
+    draw_text("性别", case.get("gender") or "未填写")
+    draw_text("年龄", case.get("age") or "未填写")
+    draw_text("门诊号", case.get("outpatient_no") or "未填写")
+    draw_text("床号", case.get("bed_no") or "未填写")
+    probe_text = case.get("probe_name") or "未填写"
+    if case.get("probe_type") or case.get("probe_normal_signal"):
+        probe_text = (
+            f"{probe_text}（{case.get('probe_type') or '-'}，"
+            f"正常信号：{case.get('probe_normal_signal') or '-'}）"
+        )
+    draw_text("探针名称", probe_text)
+    draw_text("送检账号", case.get("submitter_username") or case.get("submit_doctor") or "未填写")
+    draw_text("分配医生", case.get("assigned_doctor_username") or "未填写")
+    draw_text("审核人员", case.get("assigned_reviewer_username") or "未分配")
+    draw_text("qptiff 文件", case.get("qptiff_name") or "未填写")
+    draw_text("状态", case.get("status") or "submitted")
+    y += 10
+
+    page.insert_text((left, y), "二、签字确认", **text_kwargs(size=12))
+    y += 20
+    draw_box("送检人员", signatures.get("submitter"), "尚未上传电子签名")
+    draw_box("医生", signatures.get("doctor"), "尚未上传电子签名")
+    draw_box("审核人员", signatures.get("reviewer"), "尚未上传电子签名")
+
+    return doc.tobytes()
+
+
+def extract_pdf_text(pdf_bytes):
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is not installed")
+    if not pdf_bytes:
+        return ""
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
+        pages = []
+        for page in document:
+            pages.append(page.get_text("text"))
+    return "\n".join(pages)
+
+
+def normalize_pdf_value(value):
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip(" ：:;；\t\r\n")
+
+
+def match_pdf_field(patterns, text):
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+        if match:
+            return normalize_pdf_value(match.group(1))
+    return ""
+
+
+def parse_medical_pdf_fields(text):
+    normalized_text = text.replace("\x00", "")
+    compact_text = re.sub(r"[ \t\u3000]+", " ", normalized_text)
+    field_patterns = {
+        "pathologyNo": [
+            r"病理号[:：]\s*([^\n\r]+)",
+            r"病理编号[:：]\s*([^\n\r]+)",
+        ],
+        "patientName": [
+            r"姓名[:：]\s*([^\n\r]+)",
+            r"患者姓名[:：]\s*([^\n\r]+)",
+        ],
+        "gender": [
+            r"性别[:：]\s*([^\n\r]+)",
+        ],
+        "age": [
+            r"年龄[:：]\s*([^\n\r]+)",
+        ],
+        "outpatientNo": [
+            r"门诊号[:：]\s*([^\n\r]+)",
+            r"门诊编号[:：]\s*([^\n\r]+)",
+        ],
+        "bedNo": [
+            r"床号[:：]\s*([^\n\r]+)",
+            r"床位号[:：]\s*([^\n\r]+)",
+        ],
+    }
+    fields = {}
+    for key, patterns in field_patterns.items():
+        fields[key] = match_pdf_field(patterns, compact_text)
+    fields["sampleId"] = fields.get("pathologyNo", "")
+    fields["rawText"] = normalized_text
+    return fields
+
+register_campus_proxy_routes(app)
+
+with app.app_context():  # 创建不存在数据库表, 需要放在类定义之后
+    try:  
+        db.create_all()  
+        ensure_qptiff_workflow_schema()
+        seed_default_roles()
+        seed_qptiff_admin()
+        seed_qptiff_pilot_users()
+    except Exception as e:  
+        print(f"Error occurred: {e}")  
+
+@app.route('/')  
+def index():
+    if 'username' in session:  
+        return redirect(url_for('portal'))
+    return redirect(url_for('login'))
+
+@app.route('/portal')
+def portal():
+    if 'username' in session:
+        return render_template('portal.html')
+    return redirect(url_for('login'))
+
+@app.route('/workspace')
+def workspace():
+    if 'username' not in session:
+        return redirect(url_for('login'))
+    return render_template(
+        'workspace.html',
+        role=get_session_role(),
+        role_label=get_role_label(get_session_role()),
+        role_description=get_role_description(get_session_role()),
+    )
+
+@app.route('/home', methods=['GET'])  
+def home():
+    if 'username' in session:
+        return render_template('index.html')
+    return redirect(url_for('login'))
+
+@app.route('/admin')
+def admin_panel():
+    if 'username' not in session or get_session_role() != "admin":
+        return redirect(url_for('login'))
+    return render_template('admin.html')
+
+@app.route('/auth/check')
+def auth_check():
+    print(f"[DEBUG] Auth check requested. Session: {session}")
+    if 'username' in session:
+        print(f"[DEBUG] Auth check SUCCESS: user={session['username']}")
+        return '', 200
+    print("[DEBUG] Auth check FAILED: No username in session")
+    return '', 401
+
+@app.route('/api/qptiff_workflow/auth_check')
+def qptiff_workflow_auth_check():
+    if require_qptiff_login():
+        return '', 200
+    return '', 401
+
+@app.route('/api/qptiff_workflow/recognize_pdf', methods=['POST'])
+def recognize_qptiff_pdf():
+    if not require_qptiff_login():
+        return jsonify({"status": "error", "message": "Unauthorized"}), 401
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "Missing file"}), 400
+
+    file = request.files['file']
+    if not file or file.filename == '':
+        return jsonify({"status": "error", "message": "No selected file"}), 400
+    if not file.filename.lower().endswith('.pdf'):
+        return jsonify({"status": "error", "message": "Only PDF files are supported"}), 400
+
+    try:
+        pdf_bytes = file.read()
+        extracted_text = extract_pdf_text(pdf_bytes)
+        if not extracted_text.strip():
+            return jsonify({
+                "status": "error",
+                "message": "未从 PDF 中提取到可识别文本，请确认文件是否为文字版 PDF"
+            }), 422
+        fields = parse_medical_pdf_fields(extracted_text)
+        return jsonify({
+            "status": "success",
+            "fields": fields,
+            "message": "PDF 识别完成",
+        })
+    except RuntimeError as exc:
+        return jsonify({
+            "status": "error",
+            "message": str(exc),
+        }), 500
+    except Exception as exc:
+        return jsonify({
+            "status": "error",
+            "message": f"PDF 识别失败: {str(exc)}",
+        }), 500
+
+@app.route('/admin/awaits', methods=['GET'])  
+def view_awaits():  
+    if 'username' not in session or get_session_role() != "admin":
+        return jsonify({"error": "Unauthorized"}), 401
+    await_list = db.session.query(AwaitTable).filter_by().all()  
+    return jsonify([
+        {
+            'username': await_user.username,
+            'await_id': await_user.await_id,
+            'role': normalize_role(AwaitRoleTable.get_role_code_by_username(await_user.username)),
+            'role_label': get_role_label(AwaitRoleTable.get_role_code_by_username(await_user.username)),
+            'role_description': get_role_description(AwaitRoleTable.get_role_code_by_username(await_user.username)),
+        }
+        for await_user in await_list
+    ])
+    # return render_template('admin.html', awaits=await_list)  
+
+@app.route('/admin/approve/<int:approve_id>', methods=['POST'])  
+def approve_await(approve_id):
+    if 'username' not in session or get_session_role() != "admin":
+        return redirect(url_for('login'))
+    await_user = db.session.query(AwaitTable).get(approve_id)  
+    if await_user:
+        role_code = normalize_role(AwaitRoleTable.get_role_code_by_username(await_user.username))
+        await_role = db.session.query(AwaitRoleTable).filter_by(username=await_user.username).first()
+        db.session.delete(await_user)
+        if await_role:
+            db.session.delete(await_role)
+        db.session.commit()  
+        if role_code == "admin":
+            new_admin = AdminTable(username=await_user.username, password=await_user.password)
+            new_admin.add_user_admin()
+        else:
+            new_user = UserTable(username=await_user.username, password=await_user.password)
+            new_user.add_user()
+            UserRoleTable(username=await_user.username, role_code=role_code).add_user_role()
+        return redirect(url_for('portal'))
+
+@app.route('/admin/admin_approve/<int:approve_id>', methods=['POST'])  
+def admin_approve_await(approve_id):
+    await_user = db.session.query(AwaitTable).get(approve_id)
+    if await_user:
+        await_role = db.session.query(AwaitRoleTable).filter_by(username=await_user.username).first()
+        if await_role:
+            await_role.role_code = "admin"
+        else:
+            db.session.add(AwaitRoleTable(username=await_user.username, role_code="admin"))
+        db.session.commit()
+    return approve_await(approve_id)
+
+@app.route('/admin/reject/<int:reject_id>', methods=['POST'])  
+def reject_await(reject_id):
+    if 'username' not in session or get_session_role() != "admin":
+        return redirect(url_for('login'))
+    await_user = db.session.query(AwaitTable).get(reject_id)  
+    if await_user:
+        print("\nwait\n")
+        print(await_user.username)
+        await_role = db.session.query(AwaitRoleTable).filter_by(username=await_user.username).first()
+        db.session.delete(await_user)
+        if await_role:
+            db.session.delete(await_role)
+        db.session.commit()  
+    return redirect(url_for('admin_panel'))
+
+@app.route('/about', methods=['GET'])  
+def about():
+    return render_template('about.html')
+
+@app.route('/admin_register', methods = ['GET'])
+def admin_register():
+    return render_template("admin_register.html")
+
+@app.route('/register_admin', methods=['POST'])
+def regsiter_admin():
+    print("进入regsiter_admin")
+    data = request.json  
+    # 验证用户名和密码的长度  
+    username = data.get('username'); password = data.get('password')  
+    user = db.session.query(UserTable).filter_by(username=username).first()
+    await_user = db.session.query(AwaitTable).filter_by(username=username).first()
+    if user or await_user:
+        return jsonify({"error": "存在相同的用户名, 请修改为其它用户名"}), 400  
+    hashed_password = generate_password_hash(data['password']) 
+    new_await = AwaitTable(username=data['username'], password=hashed_password)
+    # session = session_factory()
+    new_await.add_await()
+    AwaitRoleTable(username=data['username'], role_code="admin").add_await_role()
+    # session.close()
+    return jsonify({"message": "User registered!"})  
+
+@app.route('/register', methods=['GET', 'POST'])  
+def register():  
+    if request.method == 'GET':   
+        return render_template('register.html') 
+    
+    data = request.json  
+    # 验证用户名和密码的长度  
+    username = data.get('username'); password = data.get('password')
+    role_code = normalize_role(data.get('role'))
+    if role_code == "admin":
+        return jsonify({"error": "管理员账号请走管理员注册入口"}), 400
+    user = db.session.query(UserTable).filter_by(username=username).first()
+    await_user = db.session.query(AwaitTable).filter_by(username=username).first()
+      
+    if user or await_user:
+        return jsonify({"error": "存在相同的用户名, 请修改为其它用户名"}), 400 
+    if not re.match(r'^[\w]{3,30}$', username):  
+        return jsonify({"error": "用户名必须在3到30个字符之间，只能包含字母、数字和下划线"}), 400  
+    if not re.match(r'^(?=.*[a-zA-Z])(?=.*\d|_)[\w]{8,}$', password):  
+        return jsonify({"error": "密码必须至少8个字符，且包含字母、数字和下划线中的至少两种"}), 400   
+
+    hashed_password = generate_password_hash(data['password']) 
+    new_await = AwaitTable(username=data['username'], password=hashed_password)
+    new_await.add_await()
+    AwaitRoleTable(username=data['username'], role_code=role_code).add_await_role()
+    return jsonify({"message": "User registered!"})  
+
+@app.route('/get_user', methods=['GET'])  
+def get_user():  
+    if 'username' in session:  
+        role_code = get_session_role()
+        return jsonify({
+            "username": session["username"],
+            "role": role_code,
+            "role_label": get_role_label(role_code),
+        })
+    return jsonify({"message": "Not logged in!"}), 401
+
+@app.route('/api/qptiff_workflow/me', methods=['GET'])
+def qptiff_current_user():
+    if not require_qptiff_login():
+        return jsonify({"message": "Not logged in"}), 401
+    role_code = get_qptiff_session_role()
+    return jsonify({
+        "username": session["qptiff_username"],
+        "role": role_code,
+        "role_label": get_role_label(role_code),
+    })
+
+@app.route('/api/qptiff_workflow/login', methods=['POST'])
+def qptiff_login():
+    data = request.get_json(silent=True) or {}
+    username = normalize_pdf_value(data.get("username"))
+    password = data.get("password") or ""
+    role_code = normalize_role(data.get("role"))
+    if not username or not password:
+        return jsonify({"error": "请输入用户名和密码"}), 400
+
+    user = QptiffUserTable.query.filter_by(username=username).first()
+    if not user or user.role_code != role_code or not check_password_hash(user.password, password):
+        return jsonify({"error": "用户名、密码或角色不正确"}), 401
+
+    session["qptiff_username"] = user.username
+    session["qptiff_role"] = user.role_code
+    return jsonify({
+        "message": "登录成功",
+        "username": user.username,
+        "role": user.role_code,
+        "role_label": get_role_label(user.role_code),
+    })
+
+@app.route('/api/qptiff_workflow/logout', methods=['POST'])
+def qptiff_logout():
+    session.pop("qptiff_username", None)
+    session.pop("qptiff_role", None)
+    return jsonify({"message": "已退出"})
+
+@app.route('/api/qptiff_workflow/register', methods=['POST'])
+def qptiff_register():
+    data = request.get_json(silent=True) or {}
+    username = normalize_pdf_value(data.get("username"))
+    password = data.get("password") or ""
+    role_code = normalize_role(data.get("role"))
+    if role_code == "admin":
+        return jsonify({"error": "管理员账号由系统初始化或线下分配"}), 400
+    if not re.match(r'^[\w]{3,30}$', username):
+        return jsonify({"error": "用户名必须在3到30个字符之间，只能包含字母、数字和下划线"}), 400
+    if not re.match(r'^(?=.*[a-zA-Z])(?=.*\d|_)[\w]{8,}$', password):
+        return jsonify({"error": "密码必须至少8个字符，且包含字母、数字和下划线中的至少两种"}), 400
+    if QptiffUserTable.query.filter_by(username=username).first() or QptiffAwaitTable.query.filter_by(username=username).first():
+        return jsonify({"error": "存在相同的用户名，请修改为其它用户名"}), 400
+
+    db.session.add(
+        QptiffAwaitTable(
+            username=username,
+            password=generate_password_hash(password),
+            role_code=role_code,
+        )
+    )
+    db.session.commit()
+    return jsonify({"message": "注册申请已提交，等待 qptiff 管理员审核"})
+
+@app.route('/api/qptiff_workflow/awaits', methods=['GET'])
+def qptiff_awaits():
+    if not require_qptiff_login() or get_qptiff_session_role() != "admin":
+        return jsonify({"error": "Unauthorized"}), 401
+    rows = QptiffAwaitTable.query.order_by(QptiffAwaitTable.await_id.desc()).all()
+    return jsonify([
+        {
+            "await_id": row.await_id,
+            "username": row.username,
+            "role": row.role_code,
+            "role_label": get_role_label(row.role_code),
+        }
+        for row in rows
+    ])
+
+@app.route('/api/qptiff_workflow/approve/<int:await_id>', methods=['POST'])
+def qptiff_approve(await_id):
+    if not require_qptiff_login() or get_qptiff_session_role() != "admin":
+        return jsonify({"error": "Unauthorized"}), 401
+    row = QptiffAwaitTable.query.get(await_id)
+    if not row:
+        return jsonify({"error": "申请不存在"}), 404
+    db.session.add(QptiffUserTable(username=row.username, password=row.password, role_code=row.role_code))
+    db.session.delete(row)
+    db.session.commit()
+    return jsonify({"message": "已通过注册申请"})
+
+@app.route('/api/qptiff_workflow/reject/<int:await_id>', methods=['POST'])
+def qptiff_reject(await_id):
+    if not require_qptiff_login() or get_qptiff_session_role() != "admin":
+        return jsonify({"error": "Unauthorized"}), 401
+    row = QptiffAwaitTable.query.get(await_id)
+    if not row:
+        return jsonify({"error": "申请不存在"}), 404
+    db.session.delete(row)
+    db.session.commit()
+    return jsonify({"message": "已拒绝注册申请"})
+
+
+@app.route('/api/qptiff_workflow/workflow_state', methods=['GET'])
+def qptiff_workflow_state():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    case_id = request.args.get("case_id", type=int)
+    case_row = _get_workflow_case_for_current_user(case_id)
+    return jsonify(_get_workflow_signature_payload(case_row))
+
+
+@app.route('/api/qptiff_workflow/cases', methods=['POST'])
+def qptiff_workflow_submit_case():
+    if not require_qptiff_login() or get_qptiff_session_role() != "submitter":
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json(silent=True) or {}
+    qptiff_info = data.get("qptiff") or {}
+    signatures = data.get("signatures") or {}
+    medical_pdf_fields = data.get("medical_pdf_fields") or {}
+
+    qptiff_name = normalize_pdf_value(qptiff_info.get("name"))
+    qptiff_md5 = normalize_pdf_value(qptiff_info.get("md5"))
+    probe_name = normalize_pdf_value(data.get("probeName"))
+    probe_type = normalize_pdf_value(data.get("probeType"))
+    probe_normal_signal = normalize_pdf_value(data.get("probeNormalSignal"))
+    if not qptiff_name or not qptiff_md5:
+        return jsonify({"error": "?? qptiff ????????? qptiff ??"}), 400
+    if not probe_name:
+        return jsonify({"error": "请选择探针名称"}), 400
+
+    signature = signatures.get("submitter") or {}
+    if not signature.get("dataUrl"):
+        return jsonify({"error": "????????????"}), 400
+    signature = _save_workflow_signature_file("submitter", signature, qptiff_md5)
+    signatures["submitter"] = signature
+
+    assigned_doctor_username = normalize_pdf_value(data.get("assignedDoctorUsername"))
+    if not assigned_doctor_username:
+        return jsonify({"error": "?????????"}), 400
+    assigned_doctor = QptiffUserTable.query.filter_by(username=assigned_doctor_username, role_code="doctor").first()
+    if not assigned_doctor:
+        return jsonify({"error": "医生不存在"}), 404
+
+    submitter_username = session["qptiff_username"]
+    case_row = QptiffWorkflowCaseTable(
+        submitter_username=submitter_username,
+        assigned_doctor_username=assigned_doctor_username,
+        assigned_reviewer_username="",
+        pathology_no=normalize_pdf_value(data.get("pathologyNo")),
+        patient_name=normalize_pdf_value(data.get("patientName")),
+        gender=normalize_pdf_value(data.get("gender")),
+        age=normalize_pdf_value(data.get("age")),
+        outpatient_no=normalize_pdf_value(data.get("outpatientNo")),
+        bed_no=normalize_pdf_value(data.get("bedNo")),
+        sample_id=normalize_pdf_value(data.get("sampleId")) or normalize_pdf_value(data.get("pathologyNo")),
+        probe_name=probe_name,
+        probe_type=probe_type,
+        probe_normal_signal=probe_normal_signal,
+        # 送检医生统一使用当前送检人员系统用户名，不再接受自由填写
+        submit_doctor=submitter_username,
+        medical_pdf_name=normalize_pdf_value(data.get("medicalPdfName")),
+        medical_pdf_fields_json=json.dumps(medical_pdf_fields, ensure_ascii=False),
+        qptiff_name=qptiff_name,
+        qptiff_md5=qptiff_md5,
+        qptiff_meta_json=json.dumps(qptiff_info, ensure_ascii=False),
+        signatures_json=json.dumps(signatures, ensure_ascii=False),
+        status="submitted",
+    )
+    _append_case_history(case_row, submitter_username, "提交送检", f"指派医生 {assigned_doctor_username}")
+    db.session.add(case_row)
+    db.session.commit()
+    _save_workflow_report_pdf(case_row)
+
+    _create_notification(
+        case_id=case_row.case_id,
+        recipient_username=assigned_doctor_username,
+        sender_username=submitter_username,
+        role_code="doctor",
+        type_="submitted",
+        title=f"收到新送检病例 #{case_row.case_id}",
+        message=f"送检人员【{submitter_username}】提交了新病例 #{case_row.case_id}，请前往切片查看器进行标注及处理。",
+    )
+
+    db.session.commit()
+    return jsonify({
+        "message": "病例提交成功",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/users', methods=['GET'])
+
+
+@app.route('/api/qptiff_workflow/users', methods=['GET'])
+def qptiff_workflow_users():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = normalize_role(request.args.get("role"))
+    if role_code not in {"submitter", "doctor", "reviewer", "admin"}:
+        return jsonify([])
+    rows = QptiffUserTable.query.filter_by(role_code=role_code).order_by(QptiffUserTable.user_id.asc()).all()
+    return jsonify([
+        {"username": row.username, "role_code": row.role_code, "role_label": get_role_label(row.role_code)}
+        for row in rows
+    ])
+
+
+@app.route('/api/qptiff_workflow/cases', methods=['GET'])
+def qptiff_workflow_cases():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    rows = _workflow_case_query_for_current_user().order_by(QptiffWorkflowCaseTable.case_id.desc()).all()
+    return jsonify([_serialize_workflow_case(row) for row in rows])
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>', methods=['GET'])
+def qptiff_workflow_case_detail(case_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在"}), 404
+    return jsonify(_serialize_workflow_case(case_row))
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/probe', methods=['PATCH'])
+def qptiff_workflow_update_case_probe(case_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code == "reviewer":
+        return jsonify({"error": "审核阶段不可修改探针名称"}), 403
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在或无权操作"}), 404
+
+    data = request.get_json(silent=True) or {}
+    probe_name = normalize_pdf_value(data.get("probeName"))
+    if not probe_name:
+        return jsonify({"error": "请选择探针名称"}), 400
+
+    case_row.probe_name = probe_name
+    case_row.probe_type = normalize_pdf_value(data.get("probeType"))
+    case_row.probe_normal_signal = normalize_pdf_value(data.get("probeNormalSignal"))
+    case_row.updated_at = datetime.utcnow()
+    _append_case_history(
+        case_row,
+        session.get("qptiff_username"),
+        "修改探针名称",
+        f"{case_row.probe_name}（{case_row.probe_type or '-'}，正常信号：{case_row.probe_normal_signal or '-'}）",
+    )
+    db.session.commit()
+    return jsonify({
+        "message": "探针名称已更新",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/assign_reviewer', methods=['POST'])
+def qptiff_workflow_assign_reviewer(case_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code not in {"doctor", "admin"}:
+        return jsonify({"error": "未经授权的角色"}), 403
+    case_row = QptiffWorkflowCaseTable.query.get(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在"}), 404
+    if role_code == "doctor" and case_row.assigned_doctor_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+    data = request.get_json(silent=True) or {}
+    reviewer_username = normalize_pdf_value(data.get("reviewer_username"))
+    if not reviewer_username:
+        return jsonify({"error": "请选择审核人员"}), 400
+    reviewer = QptiffUserTable.query.filter_by(username=reviewer_username, role_code="reviewer").first()
+    if not reviewer:
+        return jsonify({"error": "审核人员不存在"}), 404
+    case_row.assigned_reviewer_username = reviewer_username
+    doctor_username = session.get("qptiff_username") or "doctor"
+    if case_row.status == "rejected_to_doctor":
+        _append_case_history(case_row, doctor_username, "重新提交审核", f"转交给审核人员 {reviewer_username}")
+    else:
+        _append_case_history(case_row, doctor_username, "转交审核", f"指派审核人员 {reviewer_username}")
+    case_row.status = "assigned_reviewer"
+    case_row.updated_at = datetime.utcnow()
+
+    pdf_data = data.get("pdf_data") or ""
+    saved_custom_pdf = False
+    if pdf_data and ";base64," in pdf_data:
+        try:
+            raw_b64 = pdf_data.split(";base64,", 1)[1]
+            pdf_bytes = base64.b64decode(raw_b64)
+            abs_path = _workflow_report_abs_path(case_row.case_id)
+            os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+            with open(abs_path, "wb") as target:
+                target.write(pdf_bytes)
+            case_row.workflow_pdf_path = _workflow_report_public_path(case_row.case_id)
+            saved_custom_pdf = True
+        except Exception as error:
+            print("保存前端 PDF 失败:", error)
+
+    if not saved_custom_pdf:
+        _save_workflow_report_pdf(case_row)
+
+    _create_notification(
+        case_id=case_row.case_id,
+        recipient_username=reviewer_username,
+        sender_username=doctor_username,
+        role_code="reviewer",
+        type_="assigned",
+        title=f"病例 #{case_row.case_id} 待您审核",
+        message=f"医生【{doctor_username}】转交了病例 #{case_row.case_id}，请进行审核与电子签署。",
+    )
+
+    db.session.commit()
+    return jsonify({"message": "已转交审核", "case": _serialize_workflow_case(case_row)})
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/reject_to_doctor', methods=['POST'])
+def qptiff_workflow_reject_to_doctor(case_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code not in {"reviewer", "admin"}:
+        return jsonify({"error": "仅审核人员或管理员允许进行退回操作"}), 403
+    case_row = QptiffWorkflowCaseTable.query.get(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在"}), 404
+    if role_code == "reviewer" and case_row.assigned_reviewer_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权退回该病例"}), 403
+
+    data = request.get_json(silent=True) or {}
+    reject_reason = (data.get("reject_reason") or "").strip()
+    if not reject_reason:
+        return jsonify({"error": "请填写具体的退回原因"}), 400
+
+    reviewer_username = session.get("qptiff_username") or "reviewer"
+    case_row.status = "rejected_to_doctor"
+    case_row.reject_reason = reject_reason
+    case_row.updated_at = datetime.utcnow()
+    _append_case_history(case_row, reviewer_username, "审核退回", reject_reason)
+
+    if case_row.assigned_doctor_username:
+        _create_notification(
+            case_id=case_row.case_id,
+            recipient_username=case_row.assigned_doctor_username,
+            sender_username=reviewer_username,
+            role_code="doctor",
+            type_="rejected",
+            title=f"病例 #{case_row.case_id} 被审核人员退回",
+            message=f"审核人员【{reviewer_username}】将病例退回给您修改。退回原因：{reject_reason}",
+        )
+
+    db.session.commit()
+    return jsonify({
+        "message": "已退回给医生修改",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/notifications', methods=['GET'])
+def qptiff_workflow_notifications():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    username = session.get("qptiff_username")
+    rows = (
+        QptiffNotificationTable.query
+        .filter_by(recipient_username=username)
+        .order_by(QptiffNotificationTable.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    unread_count = (
+        QptiffNotificationTable.query
+        .filter_by(recipient_username=username, is_read=False)
+        .count()
+    )
+    items = [
+        {
+            "notification_id": row.notification_id,
+            "case_id": row.case_id,
+            "recipient_username": row.recipient_username,
+            "sender_username": row.sender_username,
+            "role_code": row.role_code,
+            "type": row.type,
+            "title": row.title,
+            "message": row.message,
+            "is_read": row.is_read,
+            "created_at": _isoformat_utc(row.created_at),
+        }
+        for row in rows
+    ]
+    return jsonify({"notifications": items, "unread_count": unread_count})
+
+
+@app.route('/api/qptiff_workflow/notifications/<int:notification_id>/read', methods=['POST'])
+def qptiff_workflow_mark_notification_read(notification_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    username = session.get("qptiff_username")
+    row = QptiffNotificationTable.query.filter_by(notification_id=notification_id, recipient_username=username).first()
+    if row:
+        row.is_read = True
+        db.session.commit()
+    return jsonify({"message": "已标记为已读"})
+
+
+@app.route('/api/qptiff_workflow/notifications/read_all', methods=['POST'])
+def qptiff_workflow_mark_all_notifications_read():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    username = session.get("qptiff_username")
+    QptiffNotificationTable.query.filter_by(recipient_username=username, is_read=False).update({"is_read": True})
+    db.session.commit()
+    return jsonify({"message": "所有通知已标记为已读"})
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/report.pdf', methods=['GET'])
+def qptiff_workflow_case_report_pdf(case_id):
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "病例不存在"}), 404
+    try:
+        abs_path = _workflow_report_abs_path(case_row.case_id)
+        if not os.path.exists(abs_path) or os.path.getsize(abs_path) < 1000:
+            pdf_path = _save_workflow_report_pdf(case_row)
+            db.session.commit()
+            abs_path = _workflow_report_abs_path(case_row.case_id)
+    except Exception as error:
+        return jsonify({"error": f"PDF处理失败: {error}"}), 500
+    as_attachment = request.args.get("download") == "1"
+    file_name = f"qptiff_workflow_case_{case_id}.pdf"
+    response = send_file(
+        abs_path,
+        mimetype="application/pdf",
+        as_attachment=as_attachment,
+        download_name=file_name,
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
+
+@app.route('/api/qptiff_ai/analyze', methods=['POST'])
+def qptiff_ai_analyze():
+    if not require_qptiff_login() and not session.get("username"):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json(silent=True) or {}
+    probe = data.get("probe") or {}
+    summary = data.get("summary") or {}
+    prompt = data.get("prompt")
+
+    if not summary:
+        return jsonify({"error": "缺少统计结果"}), 400
+    if not isinstance(prompt, str) or not prompt.strip():
+        return jsonify({"error": "请输入完整分析提示词"}), 400
+    if len(prompt) > 5000:
+        return jsonify({"error": "分析提示词不能超过5000个字符"}), 400
+
+    # 将医生在界面中可见、可编辑的完整提示词原样作为 system prompt，
+    # 不在服务端追加另一套会与医生要求冲突的判读规则。
+    analysis_payload = {
+        "probe_rule": probe,
+        "statistics": summary,
+    }
+    messages = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": json.dumps(analysis_payload, ensure_ascii=False)},
+    ]
+
+    try:
+        result = _call_modelscope_ai({
+            "model": MODELSCOPE_MODEL,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 900,
+            "stream": False,
+        })
+        content = (
+            result.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
+        )
+        parsed = None
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            parsed = {"raw": content}
+        return jsonify({
+            "status": "success",
+            "model": MODELSCOPE_MODEL,
+            "analysis": parsed,
+            "raw": content,
+        })
+    except Exception as exc:
+        return jsonify({
+            "status": "error",
+            "message": f"AI分析失败: {str(exc)}",
+        }), 502
+
+
+@app.route('/api/qptiff_workflow/workflow_state/signature', methods=['POST'])
+def qptiff_workflow_update_signature():
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code not in {"submitter", "doctor", "reviewer"}:
+        return jsonify({"error": "未经授权的角色"}), 403
+
+    data = request.get_json(silent=True) or {}
+    case_id = data.get("case_id")
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "未找到相关病例"}), 404
+    if role_code == "doctor" and case_row.assigned_doctor_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+    if role_code == "reviewer" and case_row.assigned_reviewer_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+    if role_code == "submitter" and case_row.submitter_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+
+    signatures = _json_loads_safe(case_row.signatures_json)
+    if data.get("clear"):
+        signatures.pop(role_code, None)
+        case_row.signatures_json = json.dumps(signatures, ensure_ascii=False)
+        case_row.updated_at = datetime.utcnow()
+        if not (case_row.workflow_pdf_path and os.path.exists(_workflow_report_abs_path(case_row.case_id))):
+            _save_workflow_report_pdf(case_row)
+        db.session.commit()
+        return jsonify({
+            "message": "签名已清空",
+            "case": _serialize_workflow_case(case_row),
+        })
+
+    signature = data.get("signature") or {}
+    if not signature.get("dataUrl"):
+        return jsonify({"error": "请提供电子签名内容"}), 400
+    signature = _save_workflow_signature_file(role_code, signature, case_row.case_id)
+
+    signatures[role_code] = {
+        "fileName": normalize_pdf_value(signature.get("fileName")),
+        "dataUrl": signature.get("dataUrl"),
+        "filePath": signature.get("filePath"),
+        "updatedAt": int(time.time() * 1000),
+    }
+    case_row.signatures_json = json.dumps(signatures, ensure_ascii=False)
+    if role_code == "doctor":
+        case_row.status = "doctor_done"
+    # 审核人员上传签名仅保存与盖章，不自动归档；归档由 /archive 接口完成
+    case_row.updated_at = datetime.utcnow()
+
+    abs_path = _workflow_report_abs_path(case_row.case_id)
+    if role_code == "reviewer":
+        if os.path.exists(abs_path):
+            if not _update_existing_pdf_with_signature(case_row, "reviewer"):
+                print(f"审核签名写入 PDF 失败: case_id={case_row.case_id}")
+        else:
+            print(f"审核签名已保存，但病例 PDF 不存在: case_id={case_row.case_id}")
+    elif not (case_row.workflow_pdf_path and os.path.exists(abs_path)):
+        _save_workflow_report_pdf(case_row)
+
+    db.session.commit()
+    return jsonify({
+        "message": "签名已更新",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/archive', methods=['POST'])
+def qptiff_workflow_archive_case(case_id):
+    """审核人员确认归档：要求已上传审核签名，再写入 PDF 并标记 reviewed。"""
+    if not require_qptiff_login():
+        return jsonify({"error": "Unauthorized"}), 401
+    role_code = get_qptiff_session_role()
+    if role_code != "reviewer":
+        return jsonify({"error": "仅审核人员可归档"}), 403
+
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return jsonify({"error": "未找到相关病例"}), 404
+    if case_row.assigned_reviewer_username != session.get("qptiff_username"):
+        return jsonify({"error": "无权操作该病例"}), 403
+    if case_row.status == "reviewed":
+        return jsonify({
+            "message": "病例已归档",
+            "case": _serialize_workflow_case(case_row),
+        })
+    if case_row.status == "rejected_to_doctor":
+        return jsonify({"error": "已退回病例不可归档"}), 400
+
+    signatures = _json_loads_safe(case_row.signatures_json)
+    reviewer_sig = signatures.get("reviewer") or {}
+    if not reviewer_sig.get("dataUrl") and not reviewer_sig.get("filePath"):
+        return jsonify({"error": "请先上传审核签名，再确认归档"}), 400
+
+    case_row.status = "reviewed"
+    case_row.updated_at = datetime.utcnow()
+    if not _update_existing_pdf_with_signature(case_row, "reviewer"):
+        _save_workflow_report_pdf(case_row)
+
+    current_username = session.get("qptiff_username") or "reviewer"
+    _append_case_history(case_row, current_username, "审核通过", "已确认归档最终报告")
+    if case_row.assigned_doctor_username:
+        _create_notification(
+            case_id=case_row.case_id,
+            recipient_username=case_row.assigned_doctor_username,
+            sender_username=current_username,
+            role_code="doctor",
+            type_="reviewed",
+            title=f"病例 #{case_row.case_id} 审核完成",
+            message=f"审核人员【{current_username}】已完成病例 #{case_row.case_id} 的审核与归档。",
+        )
+
+    db.session.commit()
+    return jsonify({
+        "message": "已归档",
+        "case": _serialize_workflow_case(case_row),
+    })
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        username = request.form['username']
+        password = request.form['password']
+
+        admin = db.session.query(AdminTable).filter_by(username=username).first()
+        if admin and check_password_hash(admin.password, password):
+            session["username"] = admin.username
+            session["role"] = "admin"
+            return redirect(url_for('admin_panel'))
+
+        user = db.session.query(UserTable).filter_by(username=username).first()
+        user_role = get_user_role(username)
+        if user and check_password_hash(user.password, password):
+            session["username"] = user.username
+            session["role"] = user_role
+            return redirect(url_for('portal'))
+        else:
+            error = 'Invalid username or password.'
+            return render_template('login.html', error=error)
+    
+    # GET 请求：如果已登录，直接去门户
+    if 'username' in session:
+        return redirect(url_for('portal'))
+    return render_template('login.html')
+
+@app.route('/logout')
+def logout():
+    session.pop('username', None)
+    session.pop('role', None)
+    return redirect(url_for('login'))
+
+@app.route('/save_annotations', methods=['POST'])  
+def save_annotations():  
+    if 'yoloContent' not in request.form or "coordinateContent" not in request.form:  
+        return jsonify({'error': 'Missing annotation content'}), 400  
+    file = request.files.get('file')  
+    yoloContent = request.form['yoloContent']  
+    coordinateContent = json.loads(request.form['coordinateContent'])  
+
+    filename = request.form.get('filename') or (file.filename if file else None)
+    case_id = request.form.get('case_id')
+    if case_id and (not filename or filename.startswith('default') or filename.startswith('workflow_case_')):
+        try:
+            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
+            if case_row and case_row.qptiff_name:
+                filename = case_row.qptiff_name
+        except Exception:
+            pass
+
+    target_filename = filename if filename else "image.png"
+    directory = get_date_and_makedir()
+    base_filename = os.path.splitext(target_filename)[0]  
+    picture_url = os.path.join(directory, target_filename)  
+    if file and file.filename != '':
+        try:
+            file.save(picture_url)  
+        except Exception as e:
+            logger.warning(f"Error saving uploaded file in save_annotations: {e}")
+
+    picture_table = PictureTable(picture_name=target_filename, picture_url=picture_url)
+    picture_id = picture_table.add_picture()
+    
+    annotation_filepath_coordinate = os.path.join(directory, f'{base_filename}_rect_coordinate.txt') 
+    coordinateContent_str = json.dumps(coordinateContent, ensure_ascii=False)  
+    with open(annotation_filepath_coordinate, 'w', encoding="utf-8") as annotation_file:  
+        annotation_file.write(coordinateContent_str)  
+    coordinate_rect_table = CoordinateRectTable(picture_id=picture_id, rect_url=annotation_filepath_coordinate)
+    coordinate_rect_table.add_coordinate_rects()
+
+    annotation_filepath_yolo = os.path.join(directory, f'{base_filename}_rect_yolo.txt') 
+    yoloContent_clean = '\n'.join(line for line in yoloContent.splitlines() if line.strip())
+    with open(annotation_filepath_yolo, 'w', encoding="utf-8") as annotation_file:  
+        annotation_file.write(yoloContent_clean)  
+    yolo_rect = YoloRectTable(picture_id=picture_id, yolo_url=annotation_filepath_yolo)
+    yolo_rect.add_yolo_rect()
+    
+    return jsonify({'status': 'success'})  
+
+@app.route("/get_annotations", methods=['POST'])
+def get_annotations():
+    data = request.get_json(silent=True) or {}
+    picture_name = data.get('filename')
+    case_id = data.get('case_id')
+    picture_id = None
+
+    if picture_name:
+        picture_id = PictureTable.get_picture_id_by_name(picture_name=picture_name)
+
+    if not picture_id and case_id:
+        try:
+            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
+            if case_row:
+                if case_row.qptiff_name:
+                    picture_id = PictureTable.get_picture_id_by_name(picture_name=case_row.qptiff_name)
+                if not picture_id and case_row.qptiff_md5:
+                    picture_id = PictureTable.get_picture_id_by_name(picture_name=f"{case_row.qptiff_md5}.qptiff")
+        except Exception as e:
+            logger.warning(f"Error querying case in get_annotations: {e}")
+
+    file_path = None
+    if picture_id:
+        file_path = CoordinateRectTable.get_rect_url_by_picture_id(picture_id=picture_id)
+
+    if file_path and os.path.exists(file_path):
+        with open(file_path, "r", encoding="utf-8") as file:
+            data_content = json.load(file)
+        coordinates = [item['coordinate'] for item in data_content]  
+        labels = [item['label'] for item in data_content]
+        return jsonify({"status": "success", "content": coordinates, "labels": labels}), 200
+    else:
+        return jsonify({"status": "failed", "message": "未存在当前文件对应的矩形数据"}), 404
+
+@app.route("/submit_polygons", methods=['POST'])
+def submit_polygons():
+    if 'data' not in request.form:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files.get('file')
+    data_str = request.form['data']
+    payload = json.loads(data_str)
+    filename = payload.get('filename')
+    case_id = payload.get('case_id')
+
+    if case_id and (not filename or filename.startswith('default') or filename.startswith('workflow_case_')):
+        try:
+            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
+            if case_row and case_row.qptiff_name:
+                filename = case_row.qptiff_name
+        except Exception:
+            pass
+
+    polygons = payload.get('polygons', [])
+    width = payload.get('width', 1000)
+    height = payload.get('height', 1000)
+    directory = get_date_and_makedir()
+    target_filename = filename if filename else "image.png"
+    base_filename = os.path.splitext(target_filename)[0]
+    picture_url = os.path.join(directory, target_filename)
+
+    if file:
+        try:
+            file.save(picture_url)
+        except Exception as e:
+            logger.warning(f"Error saving uploaded file in submit_polygons: {e}")
+
+    picture_table = PictureTable(picture_name=target_filename, picture_url=picture_url)
+    picture_id = picture_table.add_picture()
+    
+    polygons_path_coordinate = os.path.join(directory, f'{base_filename}_polygons_coordinate.txt')
+    with open(polygons_path_coordinate, 'w', encoding="utf-8") as polygons_file:  
+        polygons_file.write(json.dumps(polygons, ensure_ascii=False, indent=4))
+
+    coordinate_polygons = CoordinatePolygonsTable(picture_id=picture_id, polygons_url=polygons_path_coordinate)
+    coordinate_polygons.add_coordinate_polygons()
+
+    return jsonify({"status": "success", "content": "end get successfully"}), 200
+
+@app.route("/show_polygons", methods=['POST'])
+def show_polygons():
+    data = request.get_json(silent=True) or {}
+    picture_name = data.get('filename')
+    case_id = data.get('case_id')
+    picture_id = None
+
+    if picture_name:
+        picture_id = PictureTable.get_picture_id_by_name(picture_name=picture_name)
+
+    if not picture_id and case_id:
+        try:
+            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
+            if case_row:
+                if case_row.qptiff_name:
+                    picture_id = PictureTable.get_picture_id_by_name(picture_name=case_row.qptiff_name)
+                if not picture_id and case_row.qptiff_md5:
+                    picture_id = PictureTable.get_picture_id_by_name(picture_name=f"{case_row.qptiff_md5}.qptiff")
+        except Exception as e:
+            logger.warning(f"Error looking up case in show_polygons: {e}")
+
+    file_path = None
+    if picture_id:
+        file_path = CoordinatePolygonsTable.get_polygons_url_by_picture_id(picture_id=picture_id)
+
+    if file_path and os.path.exists(file_path):
+        with open(file_path, "r", encoding="utf-8") as file:
+            data_content = json.load(file)
+        coordinates = [item['coordinate'] for item in data_content]  
+        labels = [item['label'] for item in data_content]  
+        return jsonify({"status": "success", "content": coordinates, "labels": labels}), 200
+    else:
+        return jsonify({"status": "failed", "message": "未存在当前文件对应的多边形数据"}), 404
+
+@app.route('/imgRectDetect', methods=['POST'])
+def img_rect_detect():
+    if 'file' not in request.files or 'data' not in request.form:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files['file']
+    data = request.form['data']
+    # image = Image.open(io.BytesIO(file.read()))
+    proxies = campus_proxies()
+    response = requests.post("http://172.27.111.135:5202/imgRectDetect",
+                           files={'file': file},
+                           data={'data': data},
+                           proxies=proxies,
+                           timeout=MICROSERVICE_TIMEOUT)
+    return response.json()
+
+
+def _campus_microservice_proxies():
+    return campus_proxies()
+
+
+def _forward_fluorescence_feedback(method, path, json_payload=None):
+    url = f"{FLUORESCENCE_SERVICE_URL}{path}"
+    try:
+        response = requests.request(
+            method,
+            url,
+            json=json_payload,
+            proxies=_campus_microservice_proxies(),
+            timeout=MICROSERVICE_TIMEOUT,
+        )
+    except requests.exceptions.Timeout:
+        return jsonify({
+            "status": "error",
+            "message": "荧光点训练服务响应超时",
+        }), 504
+    except requests.exceptions.RequestException as exc:
+        return jsonify({
+            "status": "error",
+            "message": f"荧光点训练服务连接失败: {str(exc)}",
+        }), 503
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {
+            "status": "error",
+            "message": response.text,
+        }
+    return jsonify(data), response.status_code
+
+
+def _forward_segmentation_feedback(method, path, json_payload=None):
+    url = f"{SEGMENTATION_SERVICE_URL}{path}"
+    try:
+        response = requests.request(
+            method,
+            url,
+            json=json_payload,
+            proxies=_campus_microservice_proxies(),
+            timeout=MICROSERVICE_TIMEOUT,
+        )
+    except requests.exceptions.Timeout:
+        return jsonify({
+            "status": "error",
+            "message": "分割训练服务响应超时",
+        }), 504
+    except requests.exceptions.RequestException as exc:
+        return jsonify({
+            "status": "error",
+            "message": f"分割训练服务连接失败: {str(exc)}",
+        }), 503
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {
+            "status": "error",
+            "message": response.text,
+        }
+    return jsonify(data), response.status_code
+
+
+FEEDBACK_MODEL_LIMIT = 5
+_feedback_model_slot_locks = {
+    "fluorescence": Lock(),
+    "segmentation": Lock(),
+}
+
+
+def _create_feedback_job_with_model_limit(kind, forward, payload):
+    # Serialize check/create for each training type. Pending jobs reserve a model slot.
+    with _feedback_model_slot_locks[kind]:
+        jobs_response, jobs_status = forward('GET', '/feedback/jobs')
+        if not 200 <= jobs_status < 300:
+            return jobs_response, jobs_status
+        models_response, models_status = forward('GET', '/feedback/models')
+        if not 200 <= models_status < 300:
+            return models_response, models_status
+        jobs_data = jobs_response.get_json(silent=True) or {}
+        models_data = models_response.get_json(silent=True) or {}
+        jobs = jobs_data.get('jobs')
+        models = models_data.get('models')
+        if not isinstance(jobs, list) or not isinstance(models, list):
+            return jsonify({"status": "error", "message": "无法确认模型数量，请刷新后重试"}), 502
+        trained = [model for model in models
+                   if model.get('kind') == 'trained' and not model.get('deleted')]
+        model_ids = {model.get('id') for model in trained if model.get('id')}
+        pending = sum(1 for job in jobs
+                      if job.get('status') in {'queued', 'running'}
+                      and not job.get('deleted')
+                      and job.get('model_id') not in model_ids)
+        if len(trained) + pending >= FEEDBACK_MODEL_LIMIT:
+            label = "荧光点" if kind == "fluorescence" else "分割"
+            return jsonify({
+                "status": "error",
+                "code": "MODEL_LIMIT_REACHED",
+                "message": f"{label}最多保留5个新训练模型（进行中的任务占用名额），请先删除旧模型后再训练。",
+                "model_limit": FEEDBACK_MODEL_LIMIT,
+                "trained_count": len(trained),
+                "pending_count": pending,
+            }), 409
+        return forward('POST', '/feedback/jobs', json_payload=payload)
+
+
+@app.route('/api/fluorescence_feedback/models', methods=['GET'])
+def fluorescence_feedback_models():
+    return _forward_fluorescence_feedback(
+        'GET',
+        '/feedback/models',
+    )
+
+
+@app.route('/api/fluorescence_feedback/models/<model_id>', methods=['DELETE'])
+def fluorescence_feedback_delete_model(model_id):
+    return _forward_fluorescence_feedback(
+        'DELETE',
+        f"/feedback/models/{model_id}",
+    )
+
+
+@app.route('/api/fluorescence_feedback/jobs', methods=['POST'])
+def fluorescence_feedback_create_job():
+    payload = request.get_json(silent=True) or {}
+    return _create_feedback_job_with_model_limit(
+        'fluorescence', _forward_fluorescence_feedback, payload,
+    )
+
+
+@app.route('/api/fluorescence_feedback/jobs', methods=['GET'])
+def fluorescence_feedback_jobs():
+    return _forward_fluorescence_feedback(
+        'GET',
+        '/feedback/jobs',
+    )
+
+
+@app.route('/api/fluorescence_feedback/jobs/<job_id>', methods=['GET'])
+def fluorescence_feedback_job(job_id):
+    return _forward_fluorescence_feedback(
+        'GET',
+        f"/feedback/jobs/{job_id}",
+    )
+
+
+@app.route('/api/fluorescence_feedback/jobs/<job_id>', methods=['DELETE'])
+def fluorescence_feedback_delete_job(job_id):
+    return _forward_fluorescence_feedback(
+        'DELETE',
+        f"/feedback/jobs/{job_id}",
+    )
+
+
+@app.route('/api/fluorescence_feedback/jobs/<job_id>/pause', methods=['POST'])
+def fluorescence_feedback_pause_job(job_id):
+    return _forward_fluorescence_feedback(
+        'POST',
+        f"/feedback/jobs/{job_id}/pause",
+    )
+
+
+@app.route('/api/segmentation_feedback/models', methods=['GET'])
+def segmentation_feedback_models():
+    return _forward_segmentation_feedback(
+        'GET',
+        '/feedback/models',
+    )
+
+
+@app.route('/api/segmentation_feedback/parameters', methods=['POST'])
+def segmentation_feedback_parameters():
+    if not require_qptiff_login():
+        return jsonify({'error': '请先登录'}), 401
+    return _forward_segmentation_feedback('POST', '/feedback/parameters', request.get_json(silent=True) or {})
+
+
+@app.route('/api/fluorescence_feedback/parameters', methods=['POST'])
+def fluorescence_feedback_parameters():
+    if not require_qptiff_login():
+        return jsonify({'error': '请先登录'}), 401
+    return _forward_fluorescence_feedback('POST', '/feedback/parameters', request.get_json(silent=True) or {})
+
+
+@app.route('/api/segmentation_feedback/models/<model_id>', methods=['DELETE'])
+def segmentation_feedback_delete_model(model_id):
+    return _forward_segmentation_feedback(
+        'DELETE',
+        f"/feedback/models/{model_id}",
+    )
+
+
+@app.route('/api/segmentation_feedback/jobs', methods=['POST'])
+def segmentation_feedback_create_job():
+    payload = request.get_json(silent=True) or {}
+    return _create_feedback_job_with_model_limit(
+        'segmentation', _forward_segmentation_feedback, payload,
+    )
+
+
+@app.route('/api/segmentation_feedback/jobs', methods=['GET'])
+def segmentation_feedback_jobs():
+    return _forward_segmentation_feedback(
+        'GET',
+        '/feedback/jobs',
+    )
+
+
+@app.route('/api/segmentation_feedback/jobs/<job_id>', methods=['GET'])
+def segmentation_feedback_job(job_id):
+    return _forward_segmentation_feedback(
+        'GET',
+        f"/feedback/jobs/{job_id}",
+    )
+
+
+@app.route('/api/segmentation_feedback/jobs/<job_id>', methods=['DELETE'])
+def segmentation_feedback_delete_job(job_id):
+    return _forward_segmentation_feedback(
+        'DELETE',
+        f"/feedback/jobs/{job_id}",
+    )
+
+
+@app.route('/api/segmentation_feedback/jobs/<job_id>/pause', methods=['POST'])
+def segmentation_feedback_pause_job(job_id):
+    return _forward_segmentation_feedback(
+        'POST',
+        f"/feedback/jobs/{job_id}/pause",
+    )
+
+@app.route('/imgDetect', methods=['POST'])
+def img_detect():
+    before = time.time()
+    if 'file' not in request.files or 'data' not in request.form:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files['file']
+    data = request.form['data']
+    filename = json.loads(data).get('filename')
+    image = Image.open(io.BytesIO(file.read()))
+    
+    data = get_donet_results(image, filename)
+    
+    result = []
+    for i, arr in enumerate(data):
+        polygon_data = {
+            "polygon": i + 1,
+            "label": "cell",
+            "coordinate": []
+        }
+        for points in arr:
+            for point in points:
+                polygon_data["coordinate"].append({
+                    "x": int(float(point[0])),
+                    "y": int(float(point[1]))
+                })
+        result.append(polygon_data)
+    coordinates = [item['coordinate'] for item in result]  
+    labels = [item['label'] for item in result]  
+    print(time.time() - before)
+    return jsonify({"status": "success", "content": coordinates, "labels": labels}), 200
+    
+@app.route('/chromosomeDetect', methods=['POST'])
+def chromosome_detect():
+    if 'file' not in request.files or 'data' not in request.form:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files['file']
+    form_data = request.form.to_dict(flat=True)
+    try:
+        payload = json.loads(form_data.get('data', '{}'))
+    except json.JSONDecodeError:
+        payload = {}
+
+    cell_mode = (
+        form_data.get('cellMode')
+        or form_data.get('cellAssignmentMode')
+        or payload.get('cellMode')
+        or payload.get('cellAssignmentMode')
+        or 'merge'
+    )
+    form_data['cellMode'] = cell_mode
+    form_data['cellAssignmentMode'] = cell_mode
+
+    segmentation_model_id = (
+        form_data.get('segmentationModelId')
+        or form_data.get('segmentation_model_id')
+        or form_data.get('cellSegmentationModelId')
+        or form_data.get('cell_segmentation_model_id')
+        or payload.get('segmentationModelId')
+        or payload.get('segmentation_model_id')
+        or payload.get('cellSegmentationModelId')
+        or payload.get('cell_segmentation_model_id')
+        or 'base-vgdonet-amodal'
+    )
+    form_data['segmentationModelId'] = segmentation_model_id
+    form_data['segmentation_model_id'] = segmentation_model_id
+    form_data['cellSegmentationModelId'] = segmentation_model_id
+    form_data['cell_segmentation_model_id'] = segmentation_model_id
+
+    segmentation_confidence = (
+        form_data.get('segmentationConfidence')
+        or form_data.get('segmentation_confidence')
+        or form_data.get('cellSegmentationConfidence')
+        or form_data.get('cell_segmentation_confidence')
+        or payload.get('segmentationConfidence')
+        or payload.get('segmentation_confidence')
+        or payload.get('cellSegmentationConfidence')
+        or payload.get('cell_segmentation_confidence')
+    )
+    if segmentation_confidence is not None:
+        form_data['segmentationConfidence'] = segmentation_confidence
+        form_data['segmentation_confidence'] = segmentation_confidence
+        form_data['cellSegmentationConfidence'] = segmentation_confidence
+        form_data['cell_segmentation_confidence'] = segmentation_confidence
+
+    fluorescence_confidence = (
+        form_data.get('fluorescenceConfidence')
+        or form_data.get('fluorescence_confidence')
+        or form_data.get('fluorescenceScoreThreshold')
+        or form_data.get('fluorescence_score_threshold')
+        or payload.get('fluorescenceConfidence')
+        or payload.get('fluorescence_confidence')
+        or payload.get('fluorescenceScoreThreshold')
+        or payload.get('fluorescence_score_threshold')
+    )
+    if fluorescence_confidence is not None:
+        form_data['fluorescenceConfidence'] = fluorescence_confidence
+        form_data['fluorescence_confidence'] = fluorescence_confidence
+        form_data['fluorescenceScoreThreshold'] = fluorescence_confidence
+        form_data['fluorescence_score_threshold'] = fluorescence_confidence
+
+    proxies = campus_proxies()
+    remote_url = os.getenv("CHROMOSOME_DETECT_SUPER_URL", "http://172.27.111.135:5000/chromosomeDetectSuper")
+    file.stream.seek(0)
+    try:
+        response = requests.post(
+            remote_url,
+            files={'image': (file.filename, file.stream, file.mimetype or 'application/octet-stream')},
+            data=form_data,
+            proxies=proxies,
+            timeout=MICROSERVICE_TIMEOUT
+        )
+    except requests.exceptions.Timeout:
+        return jsonify({"status": "error", "message": "Chromosome detection service timeout"}), 504
+    except requests.exceptions.RequestException as e:
+        return jsonify({"status": "error", "message": f"Chromosome detection service failed: {str(e)}"}), 503
+
+    try:
+        return jsonify(response.json()), response.status_code
+    except ValueError:
+        return jsonify({"status": "error", "message": response.text}), response.status_code
+    
+@app.route('/get_need_rigion', methods=['POST'])
+def get_need_rigion():
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "No file part"}), 400
+    
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({"status": "error", "message": "No selected file"}), 400
+    
+    # 获取前端传递的参数
+    region_count = int(request.form.get('region_count', 3))
+    min_labels = int(request.form.get('min_labels', 20))
+    max_labels = int(request.form.get('max_labels', 30))
+    polygons_json = request.form.get('polygons', None)
+    labels_json = request.form.get('labels', None)
+    
+    # 构建转发到微服务的数据
+    file_copy = file.stream.read()
+    file.stream.seek(0)  # 重置文件
+    files = {'file': io.BytesIO(file_copy)}
+    data = {
+        'region_count': str(region_count),
+        'min_labels': str(min_labels),
+        'max_labels': str(max_labels)
+    }
+    
+    if polygons_json and labels_json:
+        data['polygons'] = polygons_json
+        data['labels'] = labels_json
+    try:
+        # 调用 Regions 微服务
+        proxies = campus_proxies()
+        response = requests.post(
+            'http://172.27.111.135:5203/get_need_rigion',
+            files=files,
+            data=data,
+            timeout=MICROSERVICE_TIMEOUT,
+            proxies=proxies
+        )
+        file_bytes = file.read()
+        image = Image.open(io.BytesIO(file_bytes))
+        image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        if image is None: print("读取图像失败")
+        else: output_path, output_labels = image_processor.visualize_results(image, response.json()['regions'])
+        return jsonify({
+            'status': 'success',
+            'image': output_path,
+            'labels': output_labels
+        })
+                
+    except requests.exceptions.ConnectionError:
+        return jsonify({
+            "status": "error",
+            "message": "无法连接到区域生成微服务，请确保服务已启动"
+        }), 503
+    except requests.exceptions.Timeout:
+        return jsonify({
+            "status": "error", 
+            "message": "区域生成服务响应超时"
+        }), 504
+    except Exception as e:
+        return jsonify({
+            "status": "error",
+            "message": f"调用区域生成服务失败: {str(e)}"
+        }), 500
+
+
+def rgb_filter(img, channels_to_remove: list) -> Image:  
+    if img.mode == 'RGBA':
+        r, g, b, a = img.split()
+    elif img.mode == 'RGB':
+        r, g, b = img.split()
+    # r, g, b = img.split()  
+    cnt = 0
+    if 'red' in channels_to_remove:  
+        r = Image.new('L', img.size)  # 移除红色通道  
+        cnt += 1
+    if 'green' in channels_to_remove:  
+        g = Image.new('L', img.size)  # 移除绿色通道  
+        cnt += 1
+    if 'blue' in channels_to_remove:  
+        b = Image.new('L', img.size)  # 移除蓝色通道  
+        cnt += 1
+    
+    filtered_img = Image.merge('RGB', (r, g, b))  
+    
+    if cnt >= 2:  
+        gray_img = filtered_img.convert('L')  # 转换为灰度图像  
+        enhancer = ImageEnhance.Brightness(gray_img)  
+        adjusted_img = enhancer.enhance(8)  
+        return adjusted_img
+            
+    return filtered_img  
+
+def Overexposure(img):
+    return ImageOps.solarize(img, threshold = 135)
+
+@app.route('/imgPreprocessing1', methods=['POST'])
+def imgPreprocessing1():
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files['file']
+    img = Image.open(io.BytesIO(file.read()))
+    img = rgb_filter(img, ['red', 'green'])
+    img = Overexposure(img) 
+    # 创建一个 BytesIO 对象以便于返回图像  
+    img_byte_arr = io.BytesIO()  
+    img.save(img_byte_arr, format='JPEG')  # 可以选择其他格式如 PNG 等  
+    img_byte_arr.seek(0)  # 返回到流的开头  
+
+    # 使用 send_file 返回图像  
+    return send_file(img_byte_arr, mimetype='image/jpeg')
+
+@app.route('/imgPreprocessing2', methods=['POST'])
+def imgPreprocessing2():
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "Missing fields"}), 400
+    file = request.files['file']
+    img_path = "tmp_image.jpg"
+    file.save(img_path)
+    img = cv2.imread(img_path)  
+    os.remove(img_path)  
+    img = reduce_overexposure(img, 2.0, -30)
+    img = rgb_filter(img, ['blue', 'green'])
+    img = Overexposure(img) 
+    # 创建一个 BytesIO 对象以便于返回图像  
+    img_byte_arr = io.BytesIO()  
+    img.save(img_byte_arr, format='JPEG')  # 可以选择其他格式如 PNG 等  
+    img_byte_arr.seek(0)  # 返回到流的开头  
+
+    # 使用 send_file 返回图像  
+    return send_file(img_byte_arr, mimetype='image/jpeg')
+
+def reduce_overexposure(image, gamma=0.7, beta=-50):  
+    image_float = image.astype(np.float32) / 255.0  
+    gamma_corrected_image = np.power(image_float, gamma)  # 应用伽马函数  
+    adjusted_image = cv2.convertScaleAbs(gamma_corrected_image * 255 + beta)
+    output_image = Image.fromarray(adjusted_image)   
+    return output_image
+
+def _viewer_state_path(case_id):
+    """标注状态固定路径：datasets/workflow_states/workflow_case_{id}_viewer_state.json"""
+    directory = os.path.join('datasets', 'workflow_states')
+    os.makedirs(directory, exist_ok=True)
+    return os.path.join(directory, f'workflow_case_{case_id}_viewer_state.json')
+
+
+def _cleanup_legacy_viewer_states(case_id, keep_path):
+    """清理历史按日期目录残留的同名标注文件，避免多副本并存"""
+    import glob
+    filename = f'workflow_case_{case_id}_viewer_state.json'
+    keep_abs = os.path.abspath(keep_path)
+    patterns = [
+        os.path.join('datasets', '**', filename),
+        os.path.join('uploads', '**', filename),
+    ]
+    for pattern in patterns:
+        for path in glob.glob(pattern, recursive=True):
+            try:
+                if os.path.abspath(path) == keep_abs:
+                    continue
+                os.remove(path)
+                app.logger.info(f"已清理旧标注状态文件: {path}")
+            except OSError as e:
+                app.logger.warning(f"清理旧标注状态失败 {path}: {e}")
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/viewer_state', methods=['POST'])
+def save_viewer_state(case_id):
+    """保存医生在 Vue 查看器中的绘制状态（区域、细胞等），用于退回后恢复"""
+    try:
+        data = request.get_json(silent=True) or {}
+        state_json = json.dumps(data, ensure_ascii=False)
+        state_path = _viewer_state_path(case_id)
+        with open(state_path, 'w', encoding='utf-8') as f:
+            f.write(state_json)
+        _cleanup_legacy_viewer_states(case_id, state_path)
+        app.logger.info(f"已保存 case {case_id} 的查看器绘制状态到 {state_path}")
+        return jsonify({'status': 'success', 'path': state_path}), 200
+    except Exception as e:
+        app.logger.error(f"保存查看器状态失败: {e}")
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/viewer_state', methods=['GET'])
+def get_viewer_state(case_id):
+    """获取医生之前保存的 Vue 查看器绘制状态"""
+    try:
+        import glob
+        state_path = _viewer_state_path(case_id)
+        if os.path.isfile(state_path):
+            latest = state_path
+        else:
+            # 兼容旧版按日期目录保存的文件
+            filename = f'workflow_case_{case_id}_viewer_state.json'
+            matches = glob.glob(os.path.join('datasets', '**', filename), recursive=True)
+            if not matches:
+                matches = glob.glob(os.path.join('uploads', '**', filename), recursive=True)
+            if not matches:
+                return jsonify({'status': 'not_found', 'message': '尚未保存绘制状态'}), 404
+            latest = max(matches, key=os.path.getmtime)
+        with open(latest, 'r', encoding='utf-8') as f:
+            state_data = json.load(f)
+        return jsonify({'status': 'success', 'state': state_data}), 200
+    except Exception as e:
+        app.logger.error(f"读取查看器状态失败: {e}")
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+
+def _research_annotation_directory(case_id):
+    return os.path.join(app.root_path, 'datasets', 'research_annotations', f'case_{case_id}')
+
+
+def _research_annotation_access(case_id):
+    if not require_qptiff_login():
+        return None, (jsonify({'error': 'Unauthorized'}), 401)
+    case_row = _get_workflow_case_for_current_user(case_id)
+    if not case_row:
+        return None, (jsonify({'error': '病例不存在或无权操作'}), 404)
+    return case_row, None
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/research_annotations', methods=['POST', 'GET'])
+def research_annotations(case_id):
+    """研究用逐区域快照；与日常 viewer_state 完全独立，永不覆盖旧版本。"""
+    case_row, error = _research_annotation_access(case_id)
+    if error:
+        return error
+    directory = _research_annotation_directory(case_id)
+    if request.method == 'GET':
+        records = []
+        if os.path.isdir(directory):
+            for name in os.listdir(directory):
+                if not name.endswith('.json'):
+                    continue
+                try:
+                    with open(os.path.join(directory, name), encoding='utf-8') as stream:
+                        record = json.load(stream)
+                    summary = {key: record[key] for key in (
+                        'id', 'source', 'region_id', 'region_name', 'saved_at',
+                        'saved_by', 'cell_count', 'image_md5'
+                    )}
+                    # Viewer region IDs can be reused after reopening a slice.
+                    summary['research_type'] = record.get('research_type', 'segmentation')
+                    summary['roi_l0_bounds'] = record.get('roi_l0_bounds')
+                    records.append(summary)
+                except (OSError, ValueError, KeyError) as exc:
+                    app.logger.warning('跳过损坏的研究标注快照 %s: %s', name, exc)
+        records.sort(key=lambda item: item['saved_at'], reverse=True)
+        return jsonify({'status': 'success', 'records': records})
+
+    if get_qptiff_session_role() not in {'doctor', 'admin'}:
+        return jsonify({'error': '仅医生或管理员可保存研究标注'}), 403
+    if request.content_length and request.content_length > 25 * 1024 * 1024:
+        return jsonify({'error': '标注数据超过 25 MB'}), 413
+    data = request.get_json(silent=True) or {}
+    research_type = data.get('research_type', 'segmentation')
+    if research_type not in {'segmentation', 'detection'}:
+        return jsonify({'error': '研究类型无效'}), 400
+    source = data.get('source')
+    region_id = str(data.get('region_id') or '').strip()
+    state = data.get('state')
+    if source not in {'model', 'doctor'} or not region_id or not isinstance(state, dict):
+        return jsonify({'error': '缺少有效的标注来源、区域或状态'}), 400
+    area_features = state.get('areaFeatures')
+    draw_features = state.get('drawFeatures')
+    if (not isinstance(area_features, list) or len(area_features) != 1
+            or not isinstance(area_features[0], dict)
+            or str(area_features[0].get('id')) != region_id
+            or not isinstance(draw_features, list)
+            or any(not isinstance(feature, dict) for feature in draw_features)):
+        return jsonify({'error': '快照必须只包含所选的一个区域及其细胞'}), 400
+    for feature in draw_features:
+        properties = feature.get('properties') or {}
+        if not isinstance(properties, dict):
+            return jsonify({'error': '细胞标注属性格式无效'}), 400
+        assigned = properties.get('regionId')
+        if assigned not in (None, '', -1, '-1') and str(assigned) != region_id:
+            return jsonify({'error': '快照包含其他区域的细胞'}), 400
+    roi_bounds = data.get('roi_l0_bounds')
+    if (not isinstance(roi_bounds, dict)
+            or any(not isinstance(roi_bounds.get(key), (int, float)) for key in ('left', 'top', 'width', 'height'))
+            or abs(roi_bounds['width'] - 512) > 0.01
+            or abs(roi_bounds['height'] - 512) > 0.01):
+        return jsonify({'error': '研究标注区域必须是 L0 512×512 像素'}), 400
+    image_md5 = str(data.get('image_md5') or '').strip().lower()
+    if image_md5 != (case_row.qptiff_md5 or '').lower():
+        return jsonify({'error': '当前切片与病例文件不一致'}), 400
+    snapshot_id = uuid.uuid4().hex
+    record = {
+        'id': snapshot_id,
+        'research_type': research_type,
+        'source': source,
+        'region_id': region_id,
+        'region_name': str(data.get('region_name') or region_id)[:200],
+        'saved_at': datetime.now(timezone.utc).isoformat(),
+        'saved_by': session.get('qptiff_username'),
+        'case_id': case_id,
+        'image_md5': image_md5,
+        'roi_l0_bounds': roi_bounds,
+        'pixel_size_um': data.get('pixel_size_um'),
+        'model_note': str(data.get('model_note') or '')[:200],
+        'cell_count': len(draw_features),
+        'state': state,
+    }
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f'{snapshot_id}.json')
+    with open(path, 'x', encoding='utf-8') as stream:
+        json.dump(record, stream, ensure_ascii=False)
+    return jsonify({'status': 'success', 'record': {
+        key: record[key] for key in ('id', 'source', 'region_id', 'region_name',
+                                    'saved_at', 'saved_by', 'cell_count', 'image_md5', 'model_note')
+    }}), 201
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/research_annotations/<snapshot_id>', methods=['GET', 'DELETE'])
+def get_research_annotation(case_id, snapshot_id):
+    """Read one immutable snapshot for preview without changing viewer state."""
+    case_row, error = _research_annotation_access(case_id)
+    if error:
+        return error
+    if not re.fullmatch(r'[0-9a-f]{32}', snapshot_id):
+        return jsonify({'error': '快照编号无效'}), 400
+    path = os.path.join(_research_annotation_directory(case_id), f'{snapshot_id}.json')
+    try:
+        with open(path, encoding='utf-8') as stream:
+            record = json.load(stream)
+    except FileNotFoundError:
+        return jsonify({'error': '快照不存在'}), 404
+    except (OSError, ValueError):
+        return jsonify({'error': '快照无法读取'}), 500
+    if (not isinstance(record, dict) or record.get('id') != snapshot_id
+            or record.get('case_id') != case_id
+            or str(record.get('image_md5', '')).lower() != str(case_row.qptiff_md5 or '').lower()):
+        return jsonify({'error': '快照与当前病例不一致'}), 409
+    if request.method == 'DELETE':
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return jsonify({'error': '快照不存在'}), 404
+        except OSError:
+            app.logger.exception('删除研究标注快照失败')
+            return jsonify({'error': '删除失败，请稍后重试'}), 500
+        return jsonify({'status': 'success', 'message': '研究标注快照已删除'})
+    response = jsonify({'status': 'success', 'record': record})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/qptiff_workflow/cases/<int:case_id>/research_annotations/export', methods=['GET'])
+def export_research_annotations(case_id):
+    _, error = _research_annotation_access(case_id)
+    if error:
+        return error
+    directory = _research_annotation_directory(case_id)
+    if not os.path.isdir(directory):
+        return jsonify({'error': '尚无研究标注快照'}), 404
+    buffer = BytesIO()
+    written = 0
+    with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(os.listdir(directory)):
+            if re.fullmatch(r'[0-9a-f]{32}\.json', name):
+                archive.write(os.path.join(directory, name), arcname=name)
+                written += 1
+    if not written:
+        return jsonify({'error': '尚无研究标注快照'}), 404
+    buffer.seek(0)
+    return send_file(buffer, mimetype='application/zip', as_attachment=True,
+                     download_name=f'case_{case_id}_research_annotations.zip')
+
+
+if __name__ == '__main__':  
+    # print(app.url_map)
+    app.run(host='0.0.0.0', port=5200)
+

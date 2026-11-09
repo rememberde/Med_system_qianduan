@@ -1,0 +1,58 @@
+/* Clinical viewer chrome — Element Plus compatible tokens */
+:root {
+    --viewer-bg: #eef2f4;
+    --viewer-surface: #ffffff;
+    --viewer-surface-muted: #f5f7f8;
+    --viewer-border: #d8dee3;
+    --viewer-border-soft: #e8ecef;
+    --viewer-text: #1f2a30;
+    --viewer-text-muted: #5b6b73;
+    --viewer-accent: #0f766e;
+    --viewer-accent-soft: #ccfbf1;
+    --viewer-header: #132027;
+    --viewer-header-text: #f3f6f7;
+    --viewer-map-well: #0b1216;
+    --viewer-radius: 10px;
+    --viewer-shadow: 0 1px 2px rgba(15, 23, 27, 0.06);
+
+    /* Align Element Plus primary with clinical teal */
+    --el-color-primary: #0f766e;
+    --el-color-primary-light-3: #2a9d8f;
+    --el-color-primary-light-5: #5fb8ad;
+    --el-color-primary-light-7: #9fd4cd;
+    --el-color-primary-light-8: #c5e6e1;
+    --el-color-primary-light-9: #e6f5f2;
+    --el-color-primary-dark-2: #0b5c56;
+}
+
+html,
+body,
+#app {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--viewer-bg);
+    color: var(--viewer-text);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body {
+    -webkit-font-smoothing: antialiased;
+}
+
+/* Splitter chrome */
+.el-splitter-bar {
+    background: transparent !important;
+}
+
+.el-splitter-bar__dragger-horizontal::before {
+    background: var(--viewer-border) !important;
+    width: 2px !important;
+}
+
+/* OpenLayers map should never introduce page scrollbars */
+.ol-viewport,
+.ol-layers,
+.ol-layer {
+    overflow: hidden !important;
+}

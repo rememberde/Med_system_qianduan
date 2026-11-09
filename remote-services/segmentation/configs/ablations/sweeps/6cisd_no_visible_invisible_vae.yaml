@@ -1,0 +1,18 @@
+_BASE_: "6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+# Remove the visible/invisible mask heads while retaining the ROI-conditioned
+# VAE/SDF path and the amodal head.
+MODEL:
+  ROI_VGD_VISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_INVISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_VAE: {ENABLED: True}
+  ROI_VGD_AMODAL_CONSISTENCY:
+    ENABLED: False
+    UNION_INFERENCE: False
+    W_VISIBLE: 0.0
+    W_INVISIBLE: 0.0
+  ROI_VGD_FUSION:
+    COARSE_INNER_TO_VISIBLE: False
+    COARSE_INNER_TO_INVISIBLE: False
+
+DESCRIPTION: "CISD no visible/invisible heads with ROI-conditioned VAE"

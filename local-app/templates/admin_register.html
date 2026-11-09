@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>User Registration</title>
+  <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+</head>
+
+<body>
+  <div class="container mt-5">
+    <h1 class="text-center">Admin Registration</h1>
+
+    <form id="register-form" class="mt-4">
+      <div class="form-group">
+        <label for="username">Admin Username:</label>
+        <input type="text" class="form-control" id="username" name="username" required>
+      </div>
+
+      <div class="form-group">
+        <label for="password">Admin Password:</label>
+        <input type="password" class="form-control" id="password" name="password" required>
+      </div>
+      {% if error %}
+      <p class="error">{{ error }}</p>
+      {% endif %}
+      <button type="submit" class="btn btn-primary btn-block">Register</button>
+      <div id="message" class="mt-3 text-center"></div>
+      <button id="redirect-button" class="btn btn-secondary mt-2" style="display: none;">倒计时结束还未跳转? 立即跳转</button>
+    </form>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/script_admin_register.mjs') }}"></script>
+</body>
+
+</html>

@@ -1,0 +1,15 @@
+_BASE_: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/projects/VGDoNet/weights/my/cell/6cell_all.yaml"
+
+# Reproduce the legacy cell baseline while making the critical settings explicit.
+MODEL:
+  RPN: {LOSS_WEIGHT: 5.0}
+  ROI_VGD_SDF_QUALITY_RESCORER: {ENABLED: True}
+  ROI_VGD_MULTI_TASK: {ENABLED: True}
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  MAX_ITER: 30000
+  STEPS: (24000, 27000)
+  WARMUP_ITERS: 1000
+
+DESCRIPTION: "Cell legacy baseline: visible/invisible + QAR + RPN loss weight 5.0, 30k"

@@ -1,0 +1,5 @@
+_BASE_: "6cisd_all.yaml"
+
+MODEL:
+  ROI_VGD_SDF_QUALITY_RESCORER:
+    RAW_SCORE_AFTER_FILTER: True

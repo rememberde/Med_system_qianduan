@@ -1,0 +1,9 @@
+_BASE_: "6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+# SDF reconstruction ablation: use an unreduced L1 sum over all
+# instances and SDF pixels instead of the default elementwise mean.
+MODEL:
+  ROI_VGD_VAE:
+    REC_REDUCTION: "sum"
+
+DESCRIPTION: "CISD VGDoNet SDF reconstruction with L1 sum reduction"

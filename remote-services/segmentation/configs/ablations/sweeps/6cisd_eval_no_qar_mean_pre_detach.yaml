@@ -1,0 +1,7 @@
+_BASE_: "6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+# Inference ablation: disable Quality Rescorer filtering while keeping
+# the no-detach training checkpoint and all other model settings unchanged.
+MODEL:
+  ROI_VGD_SDF_QUALITY_RESCORER:
+    ENABLED: False

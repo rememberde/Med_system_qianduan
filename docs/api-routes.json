@@ -1,0 +1,702 @@
+[
+  {
+    "file": "local-app/app.py",
+    "function": "index",
+    "path": "/",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "portal",
+    "path": "/portal",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "workspace",
+    "path": "/workspace",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "home",
+    "path": "/home",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "admin_panel",
+    "path": "/admin",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "auth_check",
+    "path": "/auth/check",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_auth_check",
+    "path": "/api/qptiff_workflow/auth_check",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "recognize_qptiff_pdf",
+    "path": "/api/qptiff_workflow/recognize_pdf",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "view_awaits",
+    "path": "/admin/awaits",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "approve_await",
+    "path": "/admin/approve/<int:approve_id>",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "admin_approve_await",
+    "path": "/admin/admin_approve/<int:approve_id>",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "reject_await",
+    "path": "/admin/reject/<int:reject_id>",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "about",
+    "path": "/about",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "admin_register",
+    "path": "/admin_register",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "regsiter_admin",
+    "path": "/register_admin",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "register",
+    "path": "/register",
+    "methods": [
+      "GET",
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "get_user",
+    "path": "/get_user",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_current_user",
+    "path": "/api/qptiff_workflow/me",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_login",
+    "path": "/api/qptiff_workflow/login",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_logout",
+    "path": "/api/qptiff_workflow/logout",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_register",
+    "path": "/api/qptiff_workflow/register",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_awaits",
+    "path": "/api/qptiff_workflow/awaits",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_approve",
+    "path": "/api/qptiff_workflow/approve/<int:await_id>",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_reject",
+    "path": "/api/qptiff_workflow/reject/<int:await_id>",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_state",
+    "path": "/api/qptiff_workflow/workflow_state",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_submit_case",
+    "path": "/api/qptiff_workflow/cases",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_users",
+    "path": "/api/qptiff_workflow/users",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_users",
+    "path": "/api/qptiff_workflow/users",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_cases",
+    "path": "/api/qptiff_workflow/cases",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_case_detail",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_update_case_probe",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/probe",
+    "methods": [
+      "PATCH"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_assign_reviewer",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/assign_reviewer",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_reject_to_doctor",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/reject_to_doctor",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_notifications",
+    "path": "/api/qptiff_workflow/notifications",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_mark_notification_read",
+    "path": "/api/qptiff_workflow/notifications/<int:notification_id>/read",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_mark_all_notifications_read",
+    "path": "/api/qptiff_workflow/notifications/read_all",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_case_report_pdf",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/report.pdf",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_ai_analyze",
+    "path": "/api/qptiff_ai/analyze",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_update_signature",
+    "path": "/api/qptiff_workflow/workflow_state/signature",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "qptiff_workflow_archive_case",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/archive",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "login",
+    "path": "/login",
+    "methods": [
+      "GET",
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "logout",
+    "path": "/logout",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "save_annotations",
+    "path": "/save_annotations",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "get_annotations",
+    "path": "/get_annotations",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "submit_polygons",
+    "path": "/submit_polygons",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "show_polygons",
+    "path": "/show_polygons",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "img_rect_detect",
+    "path": "/imgRectDetect",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_models",
+    "path": "/api/fluorescence_feedback/models",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_delete_model",
+    "path": "/api/fluorescence_feedback/models/<model_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_create_job",
+    "path": "/api/fluorescence_feedback/jobs",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_jobs",
+    "path": "/api/fluorescence_feedback/jobs",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_job",
+    "path": "/api/fluorescence_feedback/jobs/<job_id>",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_delete_job",
+    "path": "/api/fluorescence_feedback/jobs/<job_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_pause_job",
+    "path": "/api/fluorescence_feedback/jobs/<job_id>/pause",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_models",
+    "path": "/api/segmentation_feedback/models",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_parameters",
+    "path": "/api/segmentation_feedback/parameters",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "fluorescence_feedback_parameters",
+    "path": "/api/fluorescence_feedback/parameters",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_delete_model",
+    "path": "/api/segmentation_feedback/models/<model_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_create_job",
+    "path": "/api/segmentation_feedback/jobs",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_jobs",
+    "path": "/api/segmentation_feedback/jobs",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_job",
+    "path": "/api/segmentation_feedback/jobs/<job_id>",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_delete_job",
+    "path": "/api/segmentation_feedback/jobs/<job_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "segmentation_feedback_pause_job",
+    "path": "/api/segmentation_feedback/jobs/<job_id>/pause",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "img_detect",
+    "path": "/imgDetect",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "chromosome_detect",
+    "path": "/chromosomeDetect",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "get_need_rigion",
+    "path": "/get_need_rigion",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "imgPreprocessing1",
+    "path": "/imgPreprocessing1",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "imgPreprocessing2",
+    "path": "/imgPreprocessing2",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "save_viewer_state",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/viewer_state",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "get_viewer_state",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/viewer_state",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "research_annotations",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/research_annotations",
+    "methods": [
+      "POST",
+      "GET"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "get_research_annotation",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/research_annotations/<snapshot_id>",
+    "methods": [
+      "GET",
+      "DELETE"
+    ]
+  },
+  {
+    "file": "local-app/app.py",
+    "function": "export_research_annotations",
+    "path": "/api/qptiff_workflow/cases/<int:case_id>/research_annotations/export",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/aggregation/app.py",
+    "function": "chromosome_detect_supre",
+    "path": "/chromosomeDetectSupre",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "remote-services/aggregation/app.py",
+    "function": "health_check",
+    "path": "/health",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/aggregation/main.py",
+    "function": "chromosome_detect_super",
+    "path": "/chromosomeDetectSuper",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "health",
+    "path": "/health",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "dark_filter_audit",
+    "path": "/dark_filter/audits/<audit_id>",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "predict",
+    "path": "/predict",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_models",
+    "path": "/feedback/models",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_delete_model",
+    "path": "/feedback/models/<model_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_parameter_recommendation",
+    "path": "/feedback/parameters",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_jobs",
+    "path": "/feedback/jobs",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_create_job",
+    "path": "/feedback/jobs",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_job",
+    "path": "/feedback/jobs/<job_id>",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_delete_job",
+    "path": "/feedback/jobs/<job_id>",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "file": "remote-services/segmentation/tools/vgdonet_inference_server_p40.py",
+    "function": "feedback_pause_job",
+    "path": "/feedback/jobs/<job_id>/pause",
+    "methods": [
+      "POST"
+    ]
+  }
+]

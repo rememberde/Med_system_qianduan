@@ -1,0 +1,59 @@
+# Git / IDE
+.git
+.gitignore
+.agents
+.cursor
+.vscode
+.idea
+*.swp
+*.swo
+
+# Docker meta (not needed inside image layers via COPY .)
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# Secrets — never bake into images
+.env
+.env.*
+!.env.example
+
+# Runtime / host data (mounted at deploy time)
+uploads/
+datasets/
+logs/
+tmp/
+temp/
+*.log
+
+# Python cache
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+.pytest_cache/
+
+# Local / scratch / docs noise
+scratch/
+*.md
+!introduce.md
+
+# Env files already covered by conda image
+environment.yml
+requirements.txt
+web_cell_env.yml
+
+# Test / misc
+test_*.py
+test*.py
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.qptiff

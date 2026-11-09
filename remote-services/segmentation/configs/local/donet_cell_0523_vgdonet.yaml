@@ -1,0 +1,37 @@
+_BASE_: "../ablations/sweeps/6cell_all.yaml"
+
+DESCRIPTION: "VGDoNet on old DoNet cell_0523_512 dataset"
+
+DATASETS:
+  TRAIN: ("donet_cell_0523_train",)
+  TEST: ("donet_cell_0523_val",)
+  DATASET_PATHS:
+    NAME: "donet_cell_0523"
+    TRAIN_ANN: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/annotations/cell_0523_512.json"
+    TRAIN_IMG: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/images1"
+    VAL_ANN: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/annotations/cell_0523_512.json"
+    VAL_IMG: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/images1"
+    TEST_ANN: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/annotations/cell_0523_512.json"
+    TEST_IMG: "/home/xjm/cdut/project/VGDoNet/detectron2-0.6/datasets/donet_cell_0523/images1"
+
+MODEL:
+  ROI_HEADS:
+    NUM_CLASSES: 2
+    SCORE_THRESH_TEST: 0.05
+    NMS_THRESH_TEST: 0.4
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.001
+  MAX_ITER: 10000
+  STEPS: (7000, 9000)
+  WARMUP_ITERS: 500
+  CHECKPOINT_PERIOD: 2500
+
+TEST:
+  EVAL_PERIOD: 500
+  EXPECT_BEST_METRIC: "map"
+
+VIS_PERIOD: 1000
+OUTPUT_DIR: "./output"
+VERSION: 2

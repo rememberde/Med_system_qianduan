@@ -1,0 +1,33 @@
+{
+  "processes": [
+    {
+      "cwd": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet",
+      "entrypoint": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/tools/vgdonet_inference_server_p40.py",
+      "non_secret_settings": {
+        "VGDONET_WEIGHTS_PATH": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/deployed_models/cell_dim_aug_20261017/model_inference.pth"
+      }
+    },
+    {
+      "cwd": "/home/xjm/project/yolo",
+      "entrypoint": "inference_yolo.py",
+      "non_secret_settings": {}
+    },
+    {
+      "cwd": "/home/xjm/project/yolo",
+      "entrypoint": "inference_yolo.py",
+      "non_secret_settings": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    }
+  ],
+  "base_model_registry": {
+    "active_model_id": "base-vgdonet-amodal",
+    "models": [
+      {
+        "id": "base-vgdonet-amodal",
+        "path": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/deployed_models/cell_dim_aug_20261017/model_inference.pth",
+        "config_path": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/configs/local/cell_dim_aug_20261017.yaml"
+      }
+    ]
+  }
+}

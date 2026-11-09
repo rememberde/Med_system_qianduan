@@ -1,0 +1,19 @@
+# CISD staged training — Stage 4: QAR head calibration only
+_BASE_: "cisd_s3_full_finetune_20k.yaml"
+
+DESCRIPTION: "CISD staged S4 QAR-only calibration 10k"
+
+MODEL:
+  ROI_BOX_HEAD:
+    TRAIN_ON_PRED_BOXES: False
+
+SOLVER:
+  BASE_LR: 0.001
+  MAX_ITER: 10000
+  STEPS: (8000, 9000)
+  WARMUP_ITERS: 200
+  CHECKPOINT_PERIOD: 2000
+
+TEST:
+  EVAL_PERIOD: 1000
+  EXPECT_BEST_METRIC: "map"

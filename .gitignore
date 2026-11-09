@@ -1,0 +1,47 @@
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules/
+**/__pycache__/
+**/*.pyc
+**/uploads/
+**/feedback_training/
+**/feedback_validation/
+**/inference_tasks/
+**/dark_filter_audits/
+**/*.log
+**/*.pt
+**/*.pth
+**/*.qptiff
+**/*.zip
+**/*.tar.gz
+**/mysql_data/
+
+# --- OS / 编辑器 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# --- 运行时残留 ---
+*.pid
+*.status
+*.before_*
+**/*.pyo
+
+# --- 本地数据库文件（表结构只认 db/schema-only.sql）---
+*.sqlite
+*.sqlite3
+*.db
+
+# --- 大体积归档 ---
+*.7z
+*.tar
+*.iso
+*.npy
+*.npz
+
+# 交接包整体校验和（本仓库仅存子集，哈希已失效）
+SHA256SUMS.txt

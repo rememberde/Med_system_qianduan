@@ -1,0 +1,33 @@
+{
+  "libraries": {
+    "detectron2": {
+      "installed_source": "/home/xjm/project/VGDoNet_migration/detectron2",
+      "files": 182
+    },
+    "ultralytics": {
+      "installed_source": "/home/xjm/miniconda3/envs/web/lib/python3.10/site-packages/ultralytics",
+      "files": 251
+    }
+  },
+  "weights": [
+    {
+      "path": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/deployed_models/cell_dim_aug_20261017/model_inference.pth",
+      "size": 326578725,
+      "sha256": "67f81a7e0c5dc1b32e14653c3cd0c98733ef451b55a1ba0e04f9b424edfc23c1",
+      "included": false
+    },
+    {
+      "path": "/home/xjm/project/yolo/runs/detect/fluorescence_3class_20261006_overnight/weights/best.pt",
+      "size": 40654247,
+      "sha256": "d8a66f863d42237e33247602e3eba340cc5235a82b037adb9261ed3b89e2c368",
+      "included": false
+    }
+  ],
+  "gpu": [
+    "Tesla P40, 550.54.14",
+    "Tesla P40, 550.54.14",
+    "Quadro M4000, 550.54.14",
+    "Tesla P40, 550.54.14",
+    "Tesla P40, 550.54.14"
+  ]
+}

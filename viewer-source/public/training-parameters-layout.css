@@ -1,0 +1,8 @@
+/* Training parameters: quiet status text and a compact header action. */
+.feedback-dialog .training-parameters-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; }
+.feedback-dialog .training-parameters-header .section-title { margin-bottom:0; }
+.feedback-dialog .training-recommendation-reset { flex:none; appearance:none; border:0; border-radius:4px; background:transparent; color:#0f7772; padding:4px 6px; font:inherit; font-size:13px; font-weight:400; line-height:1.5; cursor:pointer; }
+.feedback-dialog .training-recommendation-reset:hover:not(:disabled) { background:#eef8f6; color:#075e59; }
+.feedback-dialog .training-recommendation-reset:focus-visible { outline:2px solid #0f7772; outline-offset:2px; }
+.feedback-dialog .training-recommendation-reset:disabled { color:#9ca9b2; cursor:wait; }
+.feedback-dialog .training-parameter-hint { grid-column:1 / -1; margin:0; color:#788791; font-size:13px; font-weight:400; line-height:1.6; }

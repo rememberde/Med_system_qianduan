@@ -1,0 +1,25 @@
+_BASE_: "6cell_all.yaml"
+
+# Remove the visible/invisible mask heads while retaining the ROI-conditioned
+# VAE/SDF path and the amodal mask head.
+MODEL:
+  ROI_VGD_VISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_INVISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_VAE: {ENABLED: True}
+  ROI_VGD_AMODAL_CONSISTENCY:
+    ENABLED: False
+    UNION_INFERENCE: False
+    W_VISIBLE: 0.0
+    W_INVISIBLE: 0.0
+  ROI_VGD_FUSION:
+    COARSE_INNER_TO_VISIBLE: False
+    COARSE_INNER_TO_INVISIBLE: False
+
+# Keep the requested global batch size and 30k-iteration schedule explicit.
+SOLVER:
+  IMS_PER_BATCH: 2
+  MAX_ITER: 30000
+  STEPS: (24000, 27000)
+  WARMUP_ITERS: 1000
+
+DESCRIPTION: "Cell 30k ablation without visible/invisible heads; ROI-conditioned VAE retained"

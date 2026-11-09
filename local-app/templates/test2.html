@@ -1,0 +1,79 @@
+<!DOCTYPE html>  
+<html lang="zh">  
+<head>  
+    <meta charset="UTF-8">  
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">  
+    <title>Wheel Zoom Example</title>  
+    <style>  
+        #rectangle {  
+            width: 100px;  
+            height: 100px;  
+            background-color: lightblue;  
+            position: absolute;  
+            top: 50%;  
+            left: 50%;  
+            max-height: 80vh;  
+            touch-action: none;  
+        }  
+
+        html, body {  
+            margin: 0;  
+            padding: 0;  
+            overflow: hidden;  
+        }  
+        .wrapper {  
+            width: 100vw;  
+            height: 100vh;  
+            display: flex;  
+            justify-content: center;  
+            align-items: center;  
+            background: #000;  
+        }  
+    </style>  
+</head>  
+<body>  
+    <div id="wrapper">  
+        <div id="rectangle"></div>  
+    </div>  
+    <script>  
+        const wrapper = document.getElementById("wrapper");  
+        const rectangle = document.getElementById("rectangle");  
+        let scale = 1;  
+        const maxScale = 16;  
+        const minScale = 0.5;  
+        let x = 0, y = 0;  
+
+        function wheelZoom() {  
+            wrapper.addEventListener("wheel", function (e) {  
+                console.log(e.target.tagName)
+                let d = e.deltaY < 0 ? 0.1 : -0.1;  
+                let ratio = 1 + d;  
+                let temp_scale = scale * ratio;  
+
+                if (temp_scale > maxScale || temp_scale < minScale) return;  
+
+                scale = temp_scale;  
+
+                const rect = rectangle.getBoundingClientRect();  
+                const max = {  
+                    x: (d * rect.width) / 2,  
+                    y: (d * rect.height) / 2,  
+                };  
+                const mouseOffset = {  
+                    x: e.clientX - rect.x,  
+                    y: e.clientY - rect.y  
+                };  
+                console.log(mouseOffset.x, mouseOffset.y)
+                x -= d * (mouseOffset.x - x) - max.x;  
+                y -= d * (mouseOffset.y - y) - max.y;  
+
+                rectangle.style.transform = "translate3d(" + x + "px, " + y + "px, 0) scale(" + scale + ")";  
+                
+                e.preventDefault();  
+            });  
+        }  
+
+        wheelZoom();  
+    </script>  
+</body>  
+</html>

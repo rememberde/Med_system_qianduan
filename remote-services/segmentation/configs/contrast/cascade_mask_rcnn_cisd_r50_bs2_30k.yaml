@@ -1,0 +1,22 @@
+_BASE_: "cascade_mask_rcnn_cisd.yaml"
+
+DESCRIPTION: "CISD Cascade Mask R-CNN R50 bs2 30k end-to-end"
+
+MODEL:
+  WEIGHTS: "detectron2://ImageNetPretrained/MSRA/R-50.pkl"
+  RESNETS:
+    DEPTH: 50
+  ROI_BOX_HEAD:
+    TRAIN_ON_PRED_BOXES: False
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.005
+  MAX_ITER: 30000
+  STEPS: (24000, 27000)
+  WARMUP_ITERS: 1000
+  CHECKPOINT_PERIOD: 10000
+
+TEST:
+  EVAL_PERIOD: 1000
+  EXPECT_BEST_METRIC: "segm_AP"

@@ -1,0 +1,26 @@
+_BASE_: "6cell_all_qar_rpn5_30k.yaml"
+
+# Match the legacy baseline in every setting except the removed branches.
+MODEL:
+  RPN: {LOSS_WEIGHT: 5.0}
+  ROI_VGD_VISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_INVISIBLE_MASK_HEAD: {ENABLED: False}
+  ROI_VGD_VAE: {ENABLED: True}
+  ROI_VGD_SDF_QUALITY_RESCORER: {ENABLED: True}
+  ROI_VGD_MULTI_TASK: {ENABLED: True}
+  ROI_VGD_AMODAL_CONSISTENCY:
+    ENABLED: False
+    UNION_INFERENCE: False
+    W_VISIBLE: 0.0
+    W_INVISIBLE: 0.0
+  ROI_VGD_FUSION:
+    COARSE_INNER_TO_VISIBLE: False
+    COARSE_INNER_TO_INVISIBLE: False
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  MAX_ITER: 30000
+  STEPS: (24000, 27000)
+  WARMUP_ITERS: 1000
+
+DESCRIPTION: "Cell legacy ablation: no visible/invisible + ROI VAE + QAR + RPN loss weight 5.0, 30k"

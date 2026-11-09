@@ -1,0 +1,1872 @@
+{
+  "roots": {
+    "aggregation": "/home/xjm/project/Server/Donet",
+    "tiles": "/home/xjm/project/qptiff/tiles/qptiff_tile",
+    "segmentation": "/home/xjm/project/VGDoNet_migration/projects/VGDoNet",
+    "fluorescence": "/home/xjm/project/yolo"
+  },
+  "files": {
+    "aggregation/USAGE_EXAMPLE.md": "d840da8c55faf851a134c4aaa1b43bc8ad2346c9048cc8f563f5772c17c1588c",
+    "aggregation/analyzers/__init__.py": "f19977336f345e149cf3b827e52ba7b393be4d5cd9f6f20a024c7f8d4204357c",
+    "aggregation/analyzers/fluorescence_intensity.py": "808aca8ea95b62b2ed24c14c23981825ee309f5425c5be75c6f96c7fc48057aa",
+    "aggregation/app.py": "cf7a10c334f330565d79fcf6a982d5f3dfbcf6e26de8636b5ad246c1447d7d4a",
+    "aggregation/async_inference_tasks.py": "63b1aa616959e3f63a208c08662492a4e3fdc1587a759b488a4a7836e4f0b76b",
+    "aggregation/main.py": "699acba5b653d469d74b6524d1999c92f1b8f258da2e3a61e1fa75dac6a865c5",
+    "aggregation/run.sh": "58baa2a9a8f56b18157aaab82d6ced5668f2e9e6fd8333999fe1d8297d53b80d",
+    "aggregation/test_color_calculator.py": "55a6097d742c1e532e821d335e746fc42c54fce871db57d4669acaf3c8e15a23",
+    "aggregation/test_intensity_analyzer.py": "285eb83c37d767a3d23e204457e6ce95ab1a6fde04b2f7856fff3c210ae3f962",
+    "aggregation/test_main_integration.py": "2a25969a44966842650a96431331a933265587cde6de65aaa6b594040a50aa65",
+    "aggregation/test_manual_image_intensity.py": "3efd730ac5a3aee808f8eea8c3145b7e1cdbd22de977ee713d6037963609678c",
+    "tiles/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tiles/async_inference_client.py": "c79cc194d98dd57ca0d45c0abbc30d2cdb7bb35d108b206a22c22dbfc1eecccf",
+    "tiles/main.py": "0ad9559e68cfa85bf71c13a245826db83dcbe3edb3a34f63734a21c74d4b5ff3",
+    "tiles/modules/ImageFilter.py": "7b173455d0e7050bde5f11ff881227ff5f41c8b8acbf8c5c0f2d39d59b7ff495",
+    "tiles/modules/ImageServiceManager.py": "993630600a5c4ee4b0a2970c5f47a1291b085b3cc992037ebf0283090239bddc",
+    "tiles/modules/QPTiffBase.py": "3b7a54b0bd4754ea5734eb947f48ab45ff8a2540ac1f9ce74355819d2e82d6a5",
+    "tiles/modules/QPTiffImage.py": "8af130a89cb8357db9b4770e9c1ffc59016608453e7c8a7a81683012e917950f",
+    "tiles/modules/QPTiffImageHybrid.py": "8f3a0058a8d406038e20e6f56057f1320844d25897bd780d4edeb3ece3c9870b",
+    "tiles/modules/QptiffServer.py": "46b288c7e59dca0c7393c3e8434ed0e6b963e22d14bca32c365a2d919ed5e99a",
+    "tiles/modules/ServerPool.py": "e74525a842b6f112de48699cb72e450eebe9f2bdd6e1d70dfe2f3292fb341077",
+    "tiles/read_tiff.py": "d0a73252e729f91e54130bdab9bb8191ca14b0ae22a34a330a68ded78634d12d",
+    "tiles/requirements.txt": "a15b8188d2231bedc15cd6d489570306500092c23dde42d9666048b9f878bd60",
+    "tiles/run.sh": "9bc92493022062e52002c4897c658a04992bba3583a64f7d5cf36973bbab3e8d",
+    "tiles/schemas/schemas.py": "c4f08c9f90919bd7955717cf63d2b9ae3427e52faf0865417c73b748336d56be",
+    "tiles/test_window_level_backend.py": "b6f32202f1f336331fef961a8d6d5cc73c60df6140f48e50d73424d4df60bfe9",
+    "tiles/test_z13_tiles.py": "abbf3f081a427400d5e2982eacf3cb8407881a0fa9b03dba6c976d218fc782cc",
+    "segmentation/configs/_base_vgd.yaml": "10b9c5a22b66976c3767b62e32a122521a64c0536d17a4ffd22ab2ac422e11e3",
+    "segmentation/configs/ablations/autokary1_full.yaml": "bbf2e926f08738f97b7a39da34d0d5a3cc9e18fc7ffbd58eecad9d2ecb96a706",
+    "segmentation/configs/ablations/autokary_full.yaml": "70821e0fbc7f57dd05653251a74eefa0bd79c1ab9af0b95c5aef2f823390b71d",
+    "segmentation/configs/ablations/baseline.yaml": "ba4d84fdeb3ca7953e85b6879991dda3ef0d9946c3e42a6dcb21447dab99716c",
+    "segmentation/configs/ablations/cell_full.yaml": "4b866b036f8e1d5e277435ccf73398eb703e1325b4afae28f4926ddd5e701ffa",
+    "segmentation/configs/ablations/kaggle_full.yaml": "88c1ee4a3737619ab2aabddea1b247c523cac617dcd84284cb563faf8746f885",
+    "segmentation/configs/ablations/multi/1coarse.yaml": "978d7f71488833bf556866c8d254884a605fa54139be5482f6b2af8eb4e41091",
+    "segmentation/configs/ablations/multi/2comp.yaml": "544e94ba7dc35ba7195b0f2920cc004123a83fc02eabe205ae8fcd6b488267b9",
+    "segmentation/configs/ablations/multi/3inter.yaml": "f2d55a29d8687fea995b8153b465a648fd88b4a2db27811394d86e0b56444372",
+    "segmentation/configs/ablations/multi/4sdf.yaml": "42d34af97d0becc5ced6da1c8ac3b6b6e232d13de5ddb2a02c1d5e7e79e038b8",
+    "segmentation/configs/ablations/multi/5amodal.yaml": "f3b410c13cb1fdd49771e791e537b83eb14723c064e7d70339795b74bd2b68ee",
+    "segmentation/configs/ablations/multi/6loss.yaml": "797e1b9a596f7dbdaf6f1c9814d16f938331fab0473507f58d6b6df5b89421ff",
+    "segmentation/configs/ablations/multi/7only_amodal.yaml": "4820f4498649c27388bc7b76ef98a90e0cbf875fa701657e3f0f5c8c5ec6cd31",
+    "segmentation/configs/ablations/new/1cell_base.yaml": "e9ee85439e8282e65a102494db1fbf6caa31c93ecdc56df3eea35d0dbbc76875",
+    "segmentation/configs/ablations/new/2cell_VAE.yaml": "a9705599d10d59ad1febc813c52d88d19540011bf29ab188b744ad83cd66f642",
+    "segmentation/configs/ablations/new/3cell_VAE_score.yaml": "4a8c6db3796b8ec96fda2439254aea695b9eed43c8766a77298175d81e5373d5",
+    "segmentation/configs/ablations/new/4cell_all.yaml": "323485309f8ef08640b905c2f60c337ed68f235d1b0ffadc7e3a0b1102586488",
+    "segmentation/configs/ablations/sweeps/0base_mask_rcnn.yaml": "53aae9f0e9b6959fd2e44943bc805372a549ef7537474dd371673c87d9131209",
+    "segmentation/configs/ablations/sweeps/1cell_base.yaml": "a11463aee92d3c0108119920b1cd39af874f621cf997d6e9747122acaf9953ee",
+    "segmentation/configs/ablations/sweeps/1kaggle_base.yaml": "e6d71eac6fb6193f14b231176ee47886eeb37176d0ee6ed25e2b12f1542333e8",
+    "segmentation/configs/ablations/sweeps/2cell_no_multi_no_socre.yaml": "28a90da53e410fc084a2ecfe5c8d70ac3c5f61a8a045f463731d941e4b3c3a43",
+    "segmentation/configs/ablations/sweeps/3cell_no_vae_no_socre.yaml": "4eb884e577249368f7d3488684ee612eb9411049fa70fc63483b12852c165634",
+    "segmentation/configs/ablations/sweeps/4cell_no_score.yaml": "4926fb39c48ca636afc393427e01a609256204fa08b19beea75f188c1292c602",
+    "segmentation/configs/ablations/sweeps/5cell_no_multi.yaml": "50372678e63816aa8340404f147d64bab72f49173cb92775d797b9c921976e31",
+    "segmentation/configs/ablations/sweeps/6auto_all.yaml": "094593e968136e313d633be03f8d452ed44ae7e42434a2d483d3f265e099f000",
+    "segmentation/configs/ablations/sweeps/6cell_all.yaml": "8c507b5ac6983d0a3dca21dace86bef1492a8e5774f01820d999289f38079527",
+    "segmentation/configs/ablations/sweeps/6cell_all_qar_rpn5_30k.yaml": "4b64d7a85a893c3abf6c35efd6bcd319ec1e3475c3df55aa179f4aa625e8e221",
+    "segmentation/configs/ablations/sweeps/6cell_no_visible_invisible_vae_30k.yaml": "f13855bd3daa04fb56acc09b6ba58d3cd1f2d4008cfb1f5ef53a8cad4f0152c1",
+    "segmentation/configs/ablations/sweeps/6cell_no_visible_invisible_vae_qar_rpn5_30k.yaml": "d4836b791755ade2cb8f844168b381869e83f4858ee68b46419bc64ff0df1aec",
+    "segmentation/configs/ablations/sweeps/6cisd_all.yaml": "eac53c23e9afade8d47420caec19604e207926ac509b9a033cda131a371e8fcf",
+    "segmentation/configs/ablations/sweeps/6cisd_eval_filter_only.yaml": "c18690abc468d90b8586a3e6e032a900a562c18cc507b26954464580cb0a3da8",
+    "segmentation/configs/ablations/sweeps/6cisd_eval_no_qar_mean_pre_detach.yaml": "f1a0c9e753789ea5644ce91853f0d2adca4bf303b3ca3e4e55c7c8174ee01a31",
+    "segmentation/configs/ablations/sweeps/6cisd_no_quality_aware_bs2_60k.yaml": "25b84f930a465ccd4b2b0b78743dd1bb063cc98329eb18376750ece5bdeb614c",
+    "segmentation/configs/ablations/sweeps/6cisd_no_visible_invisible_vae.yaml": "52a3dfc60d8042b18359cffea7196e4cf1b393965a276584cf9d5d5d67a091ba",
+    "segmentation/configs/ablations/sweeps/6cisd_predbox_false_prior_reg01_bs2_60k.yaml": "371c990afedc68e473381571017ad262a9919b7f09236334c5ac887a42c189d7",
+    "segmentation/configs/ablations/sweeps/6cisd_predbox_false_prior_reg01_bs2_60k_sdf_sum.yaml": "28e2370b498169a79d0424537c9b5bf9e5bd61b5046593d7cc9bd4033f3258a4",
+    "segmentation/configs/ablations/sweeps/6cisd_prior_reg01_bs2_60k.yaml": "583d7d1391c9b28603023d39fcf72baca0c58d9efe29a703eb01bfbea1ab185b",
+    "segmentation/configs/ablations/sweeps/6cisd_prior_reg01_bs2_60k_sdf_detach.yaml": "1755da50b58e0aa219f4b6729a6b6a03d18e04d553eca7f96a7866af7c23e6e6",
+    "segmentation/configs/ablations/sweeps/6cisd_r50_predbox_false_prior_reg01_bs2_30k.yaml": "d68b968900aacc6a0bbf86b3faed6bce5e3f6a9234cd381c9e15b527045cba7b",
+    "segmentation/configs/ablations/sweeps/6fisher_all.yaml": "fe16fd1e7bddde56b077c67d7f15d5e4d5d4521f4daff072adf1132cd70714c1",
+    "segmentation/configs/ablations/sweeps/6kaggle_all.yaml": "86f8d9f9f0a26f47e224338aa4b932b76f78e53e1d84cbf9f7e5b6b2c4472daa",
+    "segmentation/configs/ablations/sweeps/6ucoc_all.yaml": "8047fe512bca099ef146ac10665bb78ff5b37575e7ddade101b650babff6999b",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp1_p25_a03_qp15.yaml": "aed8c2fbae71e6c94667bd33ff5b7a8fe31c8bb9eb78845d9a1582002e95e26f",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp2_p30_a03_qp15.yaml": "145a584fbe471058f62552d457975319d77b0ac427fe24519f768745c4dbba5c",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp3_p35_a03_qp15.yaml": "8d2547a0462fc19710e46e684386d7e8e1bfe22f41716787adc19a2cb01bf5f8",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp4_p30_a05_qp15.yaml": "57de0a7c2b15ca1758b4b406a71167f08fc94cd8ddab8bbf98cc7afd543613bb",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp5_p30_a03_qp20.yaml": "cb9a68abcef830fa5214a4f28e00efdda4afde88c11c541d820bbc9dd87d00aa",
+    "segmentation/configs/ablations/sweeps/aji_v2/exp6_p40_a05_qp20.yaml": "091f2b86b1ecbf0fd5e0a08e2f31fad423b83f53abe144248995ef6ae3260724",
+    "segmentation/configs/ablations/tmp_full.yaml": "5778e9193ca90c6287a4e2ca53402706e83f933a8ca512603a513b3a86591e8f",
+    "segmentation/configs/ablations/ucoc_full.yaml": "60108735ba2475c9f2396503939dc80370df9615089a7f6793d89f200899cb8f",
+    "segmentation/configs/contrast/baseline.yaml": "6706206795606aadf6a9d24b14db95642960cacba713bdccb33097d123a373b1",
+    "segmentation/configs/contrast/cascade_mask_rcnn.yaml": "20dcd067ac40518d345d507b50f9a2cec7eed921268cc9fa55344fa010cfcc0f",
+    "segmentation/configs/contrast/cascade_mask_rcnn_auto.yaml": "7b6883e2720fe47b0fb554cf75913c42a9474f8b9263de87a78ad580aed2b017",
+    "segmentation/configs/contrast/cascade_mask_rcnn_cisd.yaml": "e58901d3c4b7ebf97b231d2c5a67c402d39a2f7c83b93aba1bdcc0ec2016582a",
+    "segmentation/configs/contrast/cascade_mask_rcnn_cisd_bs2_60k.yaml": "cc0180dae910658616aa0ca527c7f14ce35a3901e525a86898d0bbddd2c5970a",
+    "segmentation/configs/contrast/cascade_mask_rcnn_cisd_r50_bs2_30k.yaml": "e282d4c9744e79c283659b69b67706d4ca0d430726db371ee16e2e93b41a3bc9",
+    "segmentation/configs/contrast/cascade_mask_rcnn_fisher.yaml": "924688fcd6a6a165f679e220568a64990389484631cb49ff0d23bf770b87a54c",
+    "segmentation/configs/contrast/cascade_mask_rcnn_fisher_bs2_30k.yaml": "c368991c00266f2aded49181df2131e272ea9cef4bf5556c3a78977f9a536dca",
+    "segmentation/configs/contrast/cascade_mask_rcnn_kaggle.yaml": "815825db153d99de1c298733cc45dab3e7647394c44d7a19f0ab562934f1bade",
+    "segmentation/configs/contrast/mask_rcnn.yaml": "6706206795606aadf6a9d24b14db95642960cacba713bdccb33097d123a373b1",
+    "segmentation/configs/contrast/mask_rcnn_auto.yaml": "7835e1409b4436ac1ecb671f8c09e1451b3cae3a8721b22efd1d7ee0a6d47162",
+    "segmentation/configs/contrast/mask_rcnn_cisd.yaml": "9cdadaacd3f8be73cedd40a533c5e63ca5125a5108a8104f87dbf50c03bc391b",
+    "segmentation/configs/contrast/mask_rcnn_cisd_bs2_60k.yaml": "ada2575a73be4c04598a6df8c57bac5c866ad71e55364b6a141ca80ebe140ae2",
+    "segmentation/configs/contrast/mask_rcnn_cisd_r50_bs2_30k.yaml": "5871c42a35b8d1acc1ad67786773033592bde8b81aa95dd6ade97582dbbbb3d1",
+    "segmentation/configs/contrast/mask_rcnn_fisher.yaml": "578c3a4cfcaa7cb0a2bbb79eead3be9c7135d2933a801726637cdb5c4af7ca04",
+    "segmentation/configs/contrast/mask_rcnn_fisher_bs2_30k.yaml": "ecfa0112555eb2639945b322dcf5e0d5e299c119c2b116b97e1fa1ef7fe61f15",
+    "segmentation/configs/contrast/mask_rcnn_kaggle.yaml": "5fb64518590c3a96917ad4ba2cdba60023fdb82a3dd4188857d84c39b50ae121",
+    "segmentation/configs/local/cell_dim_aug_20261017.yaml": "acfeabe957ae25319d5b96f68be7ad186e8d81e4ae8b92a058ef5b4b7778a68b",
+    "segmentation/configs/local/donet_cell_0523_vgdonet.yaml": "41819e0e100df1abc38cfabd6ae4f5ce10c578cab747be70820f0b765810ada9",
+    "segmentation/configs/local/donet_cell_0523_vgdonet_full.yaml": "5a3a800a24b74491bbce2a2d8119542416d103c36b58946e1ac913967603fa4d",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_autokary.yaml": "0cf929baa0d1d2ce06ac5676dece1bdcb074fd282ed47a9cba970e5d006b7854",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_autokary1.yaml": "f3e4cde05c6f715d26eb8735c938e7e6e63d0a9dc727d09f6645929fc1c1a10c",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_cell.yaml": "7b23f799197a02f5ea971c8ed0cd8a64fc7478b645954d1301ea9064a26701dd",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_cisd.yaml": "17b661106a9b47f560aea855a30cbc9102a43969d3ffcf226f94a2c430fb797d",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_fisher.yaml": "c77c9b65a96ae34951d65e30309c6f9802572c32e0378b7247334ec3b590db20",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_kaggle.yaml": "6fd2cede4c91cd388234fb3a2478d19bdbb94244b979967694efb089776508aa",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_livecell_bv2.yaml": "6fad7d22061a3ef4c34781f0714a5afeaf3e53c181995ae8e900fda0ccfd667c",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_tmp.yaml": "a011d93d7a845adfc51dc49ff7c66d6d2c5f8d6ae97d408686be3cc0c67fffff",
+    "segmentation/configs/mask_rcnn_R_50_FPN_1x_ucoc.yaml": "0e792e64001ac0544b924b3eb0a692d88690b1d05d3d76a451bb9c6da91ee892",
+    "segmentation/configs/staged/cisd_s1_detect_coarse_35k.yaml": "ff52c8d6e2f5520362731834e6801e2c2c9512f84dda91e17c43982593dd3b12",
+    "segmentation/configs/staged/cisd_s2_mask_sdf_amodal_40k.yaml": "c6bc05629b5d58189d2782edbe16745d281ea12ecf1093f7be2ec9d3e3603a8e",
+    "segmentation/configs/staged/cisd_s3_full_finetune_20k.yaml": "3443bbbfb1cd0abc1089c5360607975d49b48914e361739bbadf5080ba9168aa",
+    "segmentation/configs/staged/cisd_s4_qar_only_10k.yaml": "465685a2aab17b2f2bf4b8b44633939a5d53c11657fb5d1af17a32475d3a92fd",
+    "segmentation/configs/tmp.yaml": "bd7c90eae058e33fc8e11ae6b79d989a635ddd18e818b9bae6620e9c4c359360",
+    "segmentation/datasets/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "segmentation/datasets/cell.py": "b696c570b956e6ddde3e52492aebb3e8fa557c22b0b3788a6b8a552ebec5c426",
+    "segmentation/datasets/livecell_bv2.py": "d902f589ec13935f7f287964802fc44893a213f1f0231eb51f79ae78f4459a98",
+    "segmentation/datasets/registry.py": "5a531ec5f4c429f27c8c1e5db038c0ddb9e24b8aee6f0aa0f1894d6822aa4ce0",
+    "segmentation/datasets/vgdonet_dataset_mapper.py": "6f7e55ad0004f33c09689a7170b06ce08ccdbc0a4b4b185e0c0d3bedfd54ef46",
+    "segmentation/engine/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "segmentation/engine/eval_hook.py": "75812ca046225930c32dc70c10671c0af8a1bdd625d12a3cf533b6b6e5a143ad",
+    "segmentation/engine/periodic_checkpointer.py": "1c416b230cd7f5669d6d9ce2ba04c3516c74174fd100c493b8c4419a0f9c481e",
+    "segmentation/engine/trainer.py": "8d88a2fc6d1e85ce24020bf85d57a1eccbd491c63882174976dcf7a31bc9e27b",
+    "segmentation/evaluation/AmodalCocoEvaluation.py": "1e27f59ce4272ef6f5c954ef36c75d5317f0b4f0524f629637c07b844441f122",
+    "segmentation/evaluation/Amodal_cocoeval.py": "800cab0730e0c01695cdedfa270ad7bda8e133c24ce2c2df17b22e91637ac732",
+    "segmentation/evaluation/During_Train_AmodalCocoEvaluation.py": "ca382d472efb598a966a709c331c648ce739f6d25c776d8956d8d532451c0007",
+    "segmentation/evaluation/During_Train_Amodal_cocoeval.py": "28ef9f0aee1d771d46152040bdf568622210828da2c4063a16aa3cb4d0079233",
+    "segmentation/evaluation/latent_tsne_plotter.py": "b40d473c74a4f6d4e1472a53d57d6971c951b549f8400ed2a8f0b783359b56de",
+    "segmentation/evaluation/score_scatter_plotter.py": "df967a4635e5c920ca52aa27b7d437c2044c337fb6ed34215cdbe3fb0a275a06",
+    "segmentation/evaluation/vis_utils.py": "77db4926a66b4b25a074182f0f358fec9d8d3ea3f795f72d4d7e0d0dfde7f942",
+    "segmentation/evaluation/visual_gt.py": "cb7a80bcb5b22d037226b3ee260c44317369dc00e606d4967b9bd684eebe0c6c",
+    "segmentation/evaluation/visualization.py": "f040d4207348ba34085f92c4b4b0dd87acb9b7b1ff20c5365ce03432381e991e",
+    "segmentation/federated/__init__.py": "39222799b9402ddd9076c32e232fd68748f1a4df5238c2205cdaf26dea020cbb",
+    "segmentation/federated/parameter_scope.py": "8666ab3ecba87aaa3c28a9af7425a72381e84b121701d6021cdb44061ad583d9",
+    "segmentation/modeling/roi_heads/__init__.py": "79f22d5982720b4d7e98a84178c4e70bda89a1c408f5c568bf4364cd0707d99a",
+    "segmentation/modeling/roi_heads/roi_sdf_utils.py": "7d965f3ee5e46dcb43bb7fae26fd38bac013138e1f36395f8071e6d78533d960",
+    "segmentation/modeling/roi_heads/vgd/__init__.py": "e01991f23a021c3994d6dd0f6662d3ed99a4bad88e7f2744b8f94ba750f7a817",
+    "segmentation/modeling/roi_heads/vgd/config_builder.py": "b9b5a3acdd7b83125d0787741f6c5cb93c7453311a826cf81212125223d20ffb",
+    "segmentation/modeling/roi_heads/vgd/geometry.py": "b8df6fa7045ba7e6f408c030990785ff6fd53ca0f5dd1702e50ade8074c8df6e",
+    "segmentation/modeling/roi_heads/vgd/losses.py": "daf857a0ea5238cb4ccbcd9568cf6cfaad7ec9a0fb062b7397f06d9d869d74bb",
+    "segmentation/modeling/roi_heads/vgd_amodal_mask_head.py": "9b6aedc9888f1e58f8dcb3a6fd691c9633b83e63981ff3677ed17373414d4c1c",
+    "segmentation/modeling/roi_heads/vgd_cbam.py": "e55b924c6b8aba5a33571476663b11d3748d604387ca93be1f2af37a5f9f0953",
+    "segmentation/modeling/roi_heads/vgd_coarse_mask_head.py": "d4b7225c019e99ab6f4b0dc54cb14223cb7b4442776eaae02521d626ebaea736",
+    "segmentation/modeling/roi_heads/vgd_ema.py": "9e47c0037ec59df7973b3360ddfcd54407e97cadbff5eb3c9728f2258cbb2feb",
+    "segmentation/modeling/roi_heads/vgd_invisible_mask_head.py": "14d6f5baa127a79448a0b79a2fdc65d0951dcccf4c5da5f2c456650d051ab5eb",
+    "segmentation/modeling/roi_heads/vgd_mini_conv_head.py": "84903e9437db061a384d365b37c6eb1a7abfd96d4a2ece823284cc96cc496ffa",
+    "segmentation/modeling/roi_heads/vgd_parameter_efficient.py": "f6b3e1ea3271ce01893bd9eaf85876b47015114ad882051eb1371c590a3fda3b",
+    "segmentation/modeling/roi_heads/vgd_quality_rescorer_head.py": "f678e6e134704b4fc2c5eb792500f70a190287cfcde9a8013fceb3f172f45e7b",
+    "segmentation/modeling/roi_heads/vgd_roi_heads.py": "acc02e69e4e944c5cdb2c7bb89365130ce2a34d0e65095eb7478bc4b232221f4",
+    "segmentation/modeling/roi_heads/vgd_utils.py": "9dae550fd32b4156e0e9e44da41178eb9be6c77e820aeb9963b2ea2b8e392d96",
+    "segmentation/modeling/roi_heads/vgd_vae.py": "c160c253aedd62d728a60c0dbedd7d6b342c1837f080b27bbb99d9ae6034acc2",
+    "segmentation/modeling/roi_heads/vgd_visible_mask_head.py": "89ae28c00723ab1cb199ce6de3d2c75e8e817663c0c17291ed2e473dedd4bad7",
+    "segmentation/predict_from_config.py": "e2384f2f48d311dbfd420a3c1d946b0659f787f08d6106ed970c283d090229ae",
+    "segmentation/tools/OutputManager.py": "22bc0e2c4a7f824e120852151314537d8c71240dafeb5a346cfe613c691c0e36",
+    "segmentation/tools/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "segmentation/tools/ablation_notes.md": "fb269604c95dfc8281fd9a6a2d61ba6ec4a9ad231607040a4cff07325e61be91",
+    "segmentation/tools/calculate_epochs.py": "c38f74ee4160d70c34b846dd38dca026703b962ef8d4863845bddc098b526515",
+    "segmentation/tools/convert_cisd_to_coco.py": "96f424238c256efdcd8b7c431f3881366736e6bfcc851918e22a423a5ecb498e",
+    "segmentation/tools/dark_background_filter.py": "ea8a57a7c4ad21650fe1e02088beb511c5d0a17cd0b37c37c1313b67042e4a35",
+    "segmentation/tools/draw_red_box.py": "f4a2c33fc26a9c266a5ef7b5fd1f68e09a852b4131cc686831aeae4738a18391",
+    "segmentation/tools/feedback_auto_parameters.py": "248c8394444ebf9a006c3395e0501cd2d6449de764a1ca715df17ea6a39555a2",
+    "segmentation/tools/feedback_parameter_preview.py": "c715f96090edac229958c27bb6602934cb5e02bb4ea65a1f24fc0b7153200fa5",
+    "segmentation/tools/feedback_selection.py": "f9cc0157afa4bf80d2543cb0e2ed43d53e7e630e6edec9ee4fcd24a9a7ce3d5e",
+    "segmentation/tools/feedback_training_progress.py": "080d6b889cd8eb0eba76b772da7e761173d161d7c96468347b215de54cd05cd7",
+    "segmentation/tools/gpu_selector.py": "cab679fa7fceac3b0e6510842cf8ea2229c7e50109bfce0ee012156d40b2a449",
+    "segmentation/tools/preprocess.py": "8d89be4b9c985c4d295c8e06a1f32b48a4eec4e13edf2a038bc01708c6aa3465",
+    "segmentation/tools/sahi_nmm_core.py": "2ba3ae624a90675c329f3ff1a5c48055226117ea8351ad954e8d7341772238ba",
+    "segmentation/tools/sahi_tile_merge.py": "a141f421d02c411fe313a1a488a1bc5c75180ce8c00b5dea29dffe5a4c99ee45",
+    "segmentation/tools/tb_notes_st.py": "583af2ace170552ef3df866d43a59ae694fbc3765a7a4a6bf9b48580eaeff1d7",
+    "segmentation/tools/test_weight_loading.py": "41915d08b084369b87a020008d1f732c2a3e8503f5eefc45ee922b86fb6d83d4",
+    "segmentation/tools/vgdonet_inference_server_p40.py": "94ebc01cfa3d97a04b4c524a14c3cbf20708d7a71382de3307337cb0f18c9cc8",
+    "segmentation/train_net.py": "60ab29f39dc94f99814a279d9132ab9ee3c986f1ae65c38129dc2b1f7510b518",
+    "fluorescence/cell.yaml": "cd113ce84e7f2eaa4b2481fc8ecee0f8e5c0083f204078551d85404d6662538d",
+    "fluorescence/cell_3class.yaml": "2ba58130211384f2dc53b98dcd0b9d020a0f5bfcac21fd56c9375ccc0f7b64a6",
+    "fluorescence/configs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "fluorescence/configs/config.py": "d2bd9d36ba82dbc57bfc28fe80ac2b848b647106804a5fee217b741cac212eae",
+    "fluorescence/detect/yolo_detect.py": "f8854e38143cda19d939a5276a64157165b17b2caa39e87913e2fd61e72005dd",
+    "fluorescence/feedback_auto_parameters.py": "248c8394444ebf9a006c3395e0501cd2d6449de764a1ca715df17ea6a39555a2",
+    "fluorescence/feedback_parameter_preview.py": "c715f96090edac229958c27bb6602934cb5e02bb4ea65a1f24fc0b7153200fa5",
+    "fluorescence/feedback_selection.py": "f9cc0157afa4bf80d2543cb0e2ed43d53e7e630e6edec9ee4fcd24a9a7ce3d5e",
+    "fluorescence/feedback_training.py": "ec0e12cd8d6fe8b3d37b3b35e01536c6148e0977f5abcad8e9d9fd231c5aeb67",
+    "fluorescence/feedback_training_progress.py": "080d6b889cd8eb0eba76b772da7e761173d161d7c96468347b215de54cd05cd7",
+    "fluorescence/img_process/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "fluorescence/img_process/image_process.py": "fa0c8d0cfbd581f37eba8f56e37e0a88bceffed95f88948967e0bef7737e9ff0",
+    "fluorescence/inference_service.spec": "a5831e235f07c6679a86671bfc2d0b009723fa5e581e3a2ee645540cdf7d2862",
+    "fluorescence/inference_yolo.py": "83e7cc6c77cf69448cbce4698e0ffcfd3abcb7bc96893461d5a8061997b94461",
+    "fluorescence/inference_yolo.spec": "ae0043669ac17b0554680f065eee56c6c291c0d34fb11ccb78477200b35d0e48",
+    "fluorescence/result_format/result_formatter.py": "c6929e212ece00dc42ac4b485f8f476ce72996b2cdc67b4894b2226f22a8be91",
+    "fluorescence/run.sh": "b7db720aa9f3359d8c345202d11ab55305f055cbaa6e35b02758e086c0d3f089",
+    "fluorescence/train.py": "ab71e98dc829ea8d919083973462d2c850d5125700de6ead14e15fcb60ea1248",
+    "fluorescence/train_3class_overnight.sh": "dc393f07329bff1c5110e94ae46bdd46e19637d9bc3724bdfce7fc0c62037fe3"
+  },
+  "revisions": {
+    "aggregation": "b6a7e28d7d3c4ca552dcf2992a4860b9965f03d9",
+    "tiles": "fab031cfcdc2bb382b7e2f380c16d55ced9041d6",
+    "segmentation": "not_a_git_checkout",
+    "fluorescence": "7997e27f0b907d50eec9e1bfc7d7ae6801207431"
+  },
+  "external_libraries": {
+    "segmentation": [
+      {
+        "name": "absl-py",
+        "version": "2.5.1"
+      },
+      {
+        "name": "aiofiles",
+        "version": "23.2.1"
+      },
+      {
+        "name": "albumentations",
+        "version": "1.3.1"
+      },
+      {
+        "name": "altair",
+        "version": "5.5.0"
+      },
+      {
+        "name": "annotated-types",
+        "version": "0.7.0"
+      },
+      {
+        "name": "antlr4-python3-runtime",
+        "version": "4.9.3"
+      },
+      {
+        "name": "anyio",
+        "version": "4.9.0"
+      },
+      {
+        "name": "attrs",
+        "version": "25.3.0"
+      },
+      {
+        "name": "blinker",
+        "version": "1.9.0"
+      },
+      {
+        "name": "certifi",
+        "version": "2025.6.15"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.4.2"
+      },
+      {
+        "name": "click",
+        "version": "8.2.1"
+      },
+      {
+        "name": "cloudpickle",
+        "version": "3.1.2"
+      },
+      {
+        "name": "contourpy",
+        "version": "1.3.2"
+      },
+      {
+        "name": "cycler",
+        "version": "0.12.1"
+      },
+      {
+        "name": "einops",
+        "version": "0.8.1"
+      },
+      {
+        "name": "exceptiongroup",
+        "version": "1.3.0"
+      },
+      {
+        "name": "fastapi",
+        "version": "0.115.13"
+      },
+      {
+        "name": "ffmpy",
+        "version": "0.6.0"
+      },
+      {
+        "name": "filelock",
+        "version": "3.18.0"
+      },
+      {
+        "name": "Flask",
+        "version": "3.1.3"
+      },
+      {
+        "name": "fonttools",
+        "version": "4.58.4"
+      },
+      {
+        "name": "fsspec",
+        "version": "2025.5.1"
+      },
+      {
+        "name": "fvcore",
+        "version": "0.1.5.post20221221"
+      },
+      {
+        "name": "gradio",
+        "version": "3.50.0"
+      },
+      {
+        "name": "gradio_client",
+        "version": "0.6.1"
+      },
+      {
+        "name": "grpcio",
+        "version": "1.84.0"
+      },
+      {
+        "name": "h11",
+        "version": "0.16.0"
+      },
+      {
+        "name": "hf-xet",
+        "version": "1.1.4"
+      },
+      {
+        "name": "httpcore",
+        "version": "1.0.9"
+      },
+      {
+        "name": "httpx",
+        "version": "0.28.1"
+      },
+      {
+        "name": "huggingface-hub",
+        "version": "0.33.0"
+      },
+      {
+        "name": "idna",
+        "version": "3.10"
+      },
+      {
+        "name": "imageio",
+        "version": "2.37.0"
+      },
+      {
+        "name": "importlib_resources",
+        "version": "6.5.2"
+      },
+      {
+        "name": "iopath",
+        "version": "0.1.10"
+      },
+      {
+        "name": "itsdangerous",
+        "version": "2.2.0"
+      },
+      {
+        "name": "Jinja2",
+        "version": "3.1.6"
+      },
+      {
+        "name": "joblib",
+        "version": "1.5.1"
+      },
+      {
+        "name": "jsonschema",
+        "version": "4.24.0"
+      },
+      {
+        "name": "jsonschema-specifications",
+        "version": "2025.4.1"
+      },
+      {
+        "name": "kiwisolver",
+        "version": "1.4.8"
+      },
+      {
+        "name": "lazy_loader",
+        "version": "0.4"
+      },
+      {
+        "name": "loguru",
+        "version": "0.7.3"
+      },
+      {
+        "name": "lpips",
+        "version": "0.1.4"
+      },
+      {
+        "name": "Markdown",
+        "version": "3.10.3"
+      },
+      {
+        "name": "MarkupSafe",
+        "version": "2.1.5"
+      },
+      {
+        "name": "matplotlib",
+        "version": "3.10.3"
+      },
+      {
+        "name": "mpmath",
+        "version": "1.3.0"
+      },
+      {
+        "name": "narwhals",
+        "version": "1.43.0"
+      },
+      {
+        "name": "networkx",
+        "version": "3.4.2"
+      },
+      {
+        "name": "numpy",
+        "version": "1.25.2"
+      },
+      {
+        "name": "nvidia-cublas-cu12",
+        "version": "12.1.3.1"
+      },
+      {
+        "name": "nvidia-cuda-cupti-cu12",
+        "version": "12.1.105"
+      },
+      {
+        "name": "nvidia-cuda-nvrtc-cu12",
+        "version": "12.1.105"
+      },
+      {
+        "name": "nvidia-cuda-runtime-cu12",
+        "version": "12.1.105"
+      },
+      {
+        "name": "nvidia-cudnn-cu12",
+        "version": "8.9.2.26"
+      },
+      {
+        "name": "nvidia-cufft-cu12",
+        "version": "11.0.2.54"
+      },
+      {
+        "name": "nvidia-curand-cu12",
+        "version": "10.3.2.106"
+      },
+      {
+        "name": "nvidia-cusolver-cu12",
+        "version": "11.4.5.107"
+      },
+      {
+        "name": "nvidia-cusparse-cu12",
+        "version": "12.1.0.106"
+      },
+      {
+        "name": "nvidia-ml-py",
+        "version": "13.615.71"
+      },
+      {
+        "name": "nvidia-nccl-cu12",
+        "version": "2.18.1"
+      },
+      {
+        "name": "nvidia-nvjitlink-cu12",
+        "version": "12.9.86"
+      },
+      {
+        "name": "nvidia-nvtx-cu12",
+        "version": "12.1.105"
+      },
+      {
+        "name": "omegaconf",
+        "version": "2.3.0"
+      },
+      {
+        "name": "opencv-python",
+        "version": "4.11.0.86"
+      },
+      {
+        "name": "opencv-python-headless",
+        "version": "4.11.0.86"
+      },
+      {
+        "name": "orjson",
+        "version": "3.10.18"
+      },
+      {
+        "name": "packaging",
+        "version": "25.0"
+      },
+      {
+        "name": "pandas",
+        "version": "2.3.0"
+      },
+      {
+        "name": "pillow",
+        "version": "10.4.0"
+      },
+      {
+        "name": "pip",
+        "version": "25.1"
+      },
+      {
+        "name": "portalocker",
+        "version": "4.4.0"
+      },
+      {
+        "name": "protobuf",
+        "version": "7.36.2"
+      },
+      {
+        "name": "pycocotools",
+        "version": "2.0.11"
+      },
+      {
+        "name": "pydantic",
+        "version": "2.11.7"
+      },
+      {
+        "name": "pydantic_core",
+        "version": "2.33.2"
+      },
+      {
+        "name": "pydub",
+        "version": "0.25.1"
+      },
+      {
+        "name": "pyparsing",
+        "version": "3.2.3"
+      },
+      {
+        "name": "python-dateutil",
+        "version": "2.9.0.post0"
+      },
+      {
+        "name": "python-multipart",
+        "version": "0.0.20"
+      },
+      {
+        "name": "pytz",
+        "version": "2025.2"
+      },
+      {
+        "name": "PyYAML",
+        "version": "6.0.2"
+      },
+      {
+        "name": "qudida",
+        "version": "0.0.4"
+      },
+      {
+        "name": "referencing",
+        "version": "0.36.2"
+      },
+      {
+        "name": "requests",
+        "version": "2.32.4"
+      },
+      {
+        "name": "rpds-py",
+        "version": "0.25.1"
+      },
+      {
+        "name": "safetensors",
+        "version": "0.5.3"
+      },
+      {
+        "name": "scikit-image",
+        "version": "0.24.0"
+      },
+      {
+        "name": "scikit-learn",
+        "version": "1.7.0"
+      },
+      {
+        "name": "scipy",
+        "version": "1.9.3"
+      },
+      {
+        "name": "semantic-version",
+        "version": "2.10.0"
+      },
+      {
+        "name": "setuptools",
+        "version": "78.1.1"
+      },
+      {
+        "name": "six",
+        "version": "1.17.0"
+      },
+      {
+        "name": "sniffio",
+        "version": "1.3.1"
+      },
+      {
+        "name": "starlette",
+        "version": "0.46.2"
+      },
+      {
+        "name": "sympy",
+        "version": "1.14.0"
+      },
+      {
+        "name": "tabulate",
+        "version": "0.10.0"
+      },
+      {
+        "name": "tensorboard",
+        "version": "2.21.0"
+      },
+      {
+        "name": "tensorboard-data-server",
+        "version": "0.7.2"
+      },
+      {
+        "name": "termcolor",
+        "version": "3.3.0"
+      },
+      {
+        "name": "threadpoolctl",
+        "version": "3.6.0"
+      },
+      {
+        "name": "tifffile",
+        "version": "2025.5.10"
+      },
+      {
+        "name": "timm",
+        "version": "1.0.15"
+      },
+      {
+        "name": "torch",
+        "version": "2.1.1"
+      },
+      {
+        "name": "torchvision",
+        "version": "0.16.1"
+      },
+      {
+        "name": "tqdm",
+        "version": "4.67.1"
+      },
+      {
+        "name": "triton",
+        "version": "2.1.0"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.14.0"
+      },
+      {
+        "name": "typing-inspection",
+        "version": "0.4.1"
+      },
+      {
+        "name": "tzdata",
+        "version": "2025.2"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.4.0"
+      },
+      {
+        "name": "uvicorn",
+        "version": "0.34.3"
+      },
+      {
+        "name": "websockets",
+        "version": "11.0.3"
+      },
+      {
+        "name": "Werkzeug",
+        "version": "3.1.9"
+      },
+      {
+        "name": "wheel",
+        "version": "0.45.1"
+      },
+      {
+        "name": "xformers",
+        "version": "0.0.23"
+      },
+      {
+        "name": "yacs",
+        "version": "0.1.8"
+      }
+    ],
+    "fluorescence": [
+      {
+        "name": "aiofiles",
+        "version": "23.2.1"
+      },
+      {
+        "name": "altair",
+        "version": "5.4.1"
+      },
+      {
+        "name": "altgraph",
+        "version": "0.17.4"
+      },
+      {
+        "name": "annotated-types",
+        "version": "0.7.0"
+      },
+      {
+        "name": "anyio",
+        "version": "4.4.0"
+      },
+      {
+        "name": "attrs",
+        "version": "24.2.0"
+      },
+      {
+        "name": "blinker",
+        "version": "1.8.2"
+      },
+      {
+        "name": "certifi",
+        "version": "2024.8.30"
+      },
+      {
+        "name": "cffi",
+        "version": "1.17.1"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.3.2"
+      },
+      {
+        "name": "click",
+        "version": "8.1.7"
+      },
+      {
+        "name": "colorama",
+        "version": "0.4.6"
+      },
+      {
+        "name": "coloredlogs",
+        "version": "15.0.1"
+      },
+      {
+        "name": "contourpy",
+        "version": "1.3.0"
+      },
+      {
+        "name": "cryptography",
+        "version": "43.0.1"
+      },
+      {
+        "name": "cycler",
+        "version": "0.12.1"
+      },
+      {
+        "name": "exceptiongroup",
+        "version": "1.2.2"
+      },
+      {
+        "name": "fastapi",
+        "version": "0.114.0"
+      },
+      {
+        "name": "ffmpy",
+        "version": "0.4.0"
+      },
+      {
+        "name": "filelock",
+        "version": "3.16.0"
+      },
+      {
+        "name": "fire",
+        "version": "0.7.0"
+      },
+      {
+        "name": "Flask",
+        "version": "3.0.3"
+      },
+      {
+        "name": "Flask-Cors",
+        "version": "5.0.0"
+      },
+      {
+        "name": "Flask-Login",
+        "version": "0.6.3"
+      },
+      {
+        "name": "Flask-MySQLdb",
+        "version": "2.0.0"
+      },
+      {
+        "name": "Flask-SQLAlchemy",
+        "version": "3.1.1"
+      },
+      {
+        "name": "flatbuffers",
+        "version": "24.3.25"
+      },
+      {
+        "name": "fonttools",
+        "version": "4.53.1"
+      },
+      {
+        "name": "fsspec",
+        "version": "2024.9.0"
+      },
+      {
+        "name": "gradio",
+        "version": "4.31.5"
+      },
+      {
+        "name": "gradio_client",
+        "version": "0.16.4"
+      },
+      {
+        "name": "greenlet",
+        "version": "3.1.0"
+      },
+      {
+        "name": "h11",
+        "version": "0.14.0"
+      },
+      {
+        "name": "httpcore",
+        "version": "1.0.5"
+      },
+      {
+        "name": "httpx",
+        "version": "0.27.2"
+      },
+      {
+        "name": "huggingface-hub",
+        "version": "0.23.2"
+      },
+      {
+        "name": "humanfriendly",
+        "version": "10.0"
+      },
+      {
+        "name": "idna",
+        "version": "3.8"
+      },
+      {
+        "name": "importlib_metadata",
+        "version": "8.4.0"
+      },
+      {
+        "name": "importlib_resources",
+        "version": "6.4.5"
+      },
+      {
+        "name": "itsdangerous",
+        "version": "2.2.0"
+      },
+      {
+        "name": "Jinja2",
+        "version": "3.1.4"
+      },
+      {
+        "name": "jsonschema",
+        "version": "4.23.0"
+      },
+      {
+        "name": "jsonschema-specifications",
+        "version": "2023.12.1"
+      },
+      {
+        "name": "kiwisolver",
+        "version": "1.4.7"
+      },
+      {
+        "name": "markdown-it-py",
+        "version": "3.0.0"
+      },
+      {
+        "name": "MarkupSafe",
+        "version": "2.1.5"
+      },
+      {
+        "name": "matplotlib",
+        "version": "3.9.2"
+      },
+      {
+        "name": "mdurl",
+        "version": "0.1.2"
+      },
+      {
+        "name": "mpmath",
+        "version": "1.3.0"
+      },
+      {
+        "name": "mysqlclient",
+        "version": "2.2.4"
+      },
+      {
+        "name": "narwhals",
+        "version": "1.6.4"
+      },
+      {
+        "name": "networkx",
+        "version": "3.2.1"
+      },
+      {
+        "name": "numpy",
+        "version": "1.26.4"
+      },
+      {
+        "name": "opencv-python",
+        "version": "4.9.0.80"
+      },
+      {
+        "name": "openslide-bin",
+        "version": "4.0.1.2"
+      },
+      {
+        "name": "openslide-python",
+        "version": "1.4.6"
+      },
+      {
+        "name": "orjson",
+        "version": "3.10.7"
+      },
+      {
+        "name": "packaging",
+        "version": "24.1"
+      },
+      {
+        "name": "pandas",
+        "version": "2.2.2"
+      },
+      {
+        "name": "pillow",
+        "version": "10.4.0"
+      },
+      {
+        "name": "pip",
+        "version": "25.1"
+      },
+      {
+        "name": "protobuf",
+        "version": "5.28.0"
+      },
+      {
+        "name": "psutil",
+        "version": "5.9.8"
+      },
+      {
+        "name": "py-cpuinfo",
+        "version": "9.0.0"
+      },
+      {
+        "name": "pybboxes",
+        "version": "0.1.6"
+      },
+      {
+        "name": "pycocotools",
+        "version": "2.0.7"
+      },
+      {
+        "name": "pycparser",
+        "version": "2.22"
+      },
+      {
+        "name": "pydantic",
+        "version": "2.9.1"
+      },
+      {
+        "name": "pydantic_core",
+        "version": "2.23.3"
+      },
+      {
+        "name": "pydub",
+        "version": "0.25.1"
+      },
+      {
+        "name": "Pygments",
+        "version": "2.18.0"
+      },
+      {
+        "name": "pyinstaller",
+        "version": "6.14.2"
+      },
+      {
+        "name": "pyinstaller-hooks-contrib",
+        "version": "2025.8"
+      },
+      {
+        "name": "PyMySQL",
+        "version": "1.1.1"
+      },
+      {
+        "name": "pyparsing",
+        "version": "3.1.4"
+      },
+      {
+        "name": "pyreadline3",
+        "version": "3.4.1"
+      },
+      {
+        "name": "python-dateutil",
+        "version": "2.9.0.post0"
+      },
+      {
+        "name": "python-multipart",
+        "version": "0.0.9"
+      },
+      {
+        "name": "pytz",
+        "version": "2024.1"
+      },
+      {
+        "name": "PyYAML",
+        "version": "6.0.1"
+      },
+      {
+        "name": "referencing",
+        "version": "0.35.1"
+      },
+      {
+        "name": "reportlab",
+        "version": "4.4.2"
+      },
+      {
+        "name": "requests",
+        "version": "2.32.3"
+      },
+      {
+        "name": "rich",
+        "version": "13.8.0"
+      },
+      {
+        "name": "rpds-py",
+        "version": "0.20.0"
+      },
+      {
+        "name": "rtree",
+        "version": "1.4.0"
+      },
+      {
+        "name": "ruff",
+        "version": "0.6.4"
+      },
+      {
+        "name": "safetensors",
+        "version": "0.4.3"
+      },
+      {
+        "name": "sahi",
+        "version": "0.11.29"
+      },
+      {
+        "name": "scipy",
+        "version": "1.13.0"
+      },
+      {
+        "name": "seaborn",
+        "version": "0.13.2"
+      },
+      {
+        "name": "semantic-version",
+        "version": "2.10.0"
+      },
+      {
+        "name": "setuptools",
+        "version": "78.1.1"
+      },
+      {
+        "name": "shapely",
+        "version": "2.1.1"
+      },
+      {
+        "name": "shellingham",
+        "version": "1.5.4"
+      },
+      {
+        "name": "six",
+        "version": "1.16.0"
+      },
+      {
+        "name": "sniffio",
+        "version": "1.3.1"
+      },
+      {
+        "name": "SQLAlchemy",
+        "version": "2.0.35"
+      },
+      {
+        "name": "starlette",
+        "version": "0.38.5"
+      },
+      {
+        "name": "sympy",
+        "version": "1.13.2"
+      },
+      {
+        "name": "termcolor",
+        "version": "3.1.0"
+      },
+      {
+        "name": "terminaltables",
+        "version": "3.1.10"
+      },
+      {
+        "name": "tifffile",
+        "version": "2025.5.10"
+      },
+      {
+        "name": "tomlkit",
+        "version": "0.12.0"
+      },
+      {
+        "name": "torch",
+        "version": "1.11.0+cu102"
+      },
+      {
+        "name": "torchaudio",
+        "version": "0.11.0+cu102"
+      },
+      {
+        "name": "torchvision",
+        "version": "0.12.0+cu102"
+      },
+      {
+        "name": "tqdm",
+        "version": "4.66.5"
+      },
+      {
+        "name": "typer",
+        "version": "0.12.5"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.12.2"
+      },
+      {
+        "name": "tzdata",
+        "version": "2024.1"
+      },
+      {
+        "name": "ultralytics",
+        "version": "8.3.155"
+      },
+      {
+        "name": "ultralytics-thop",
+        "version": "2.0.14"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.2.2"
+      },
+      {
+        "name": "uvicorn",
+        "version": "0.30.6"
+      },
+      {
+        "name": "websockets",
+        "version": "11.0.3"
+      },
+      {
+        "name": "Werkzeug",
+        "version": "3.0.4"
+      },
+      {
+        "name": "wheel",
+        "version": "0.45.1"
+      },
+      {
+        "name": "zipp",
+        "version": "3.20.1"
+      }
+    ],
+    "tiles": [
+      {
+        "name": "annotated-doc",
+        "version": "0.0.3"
+      },
+      {
+        "name": "annotated-types",
+        "version": "0.7.0"
+      },
+      {
+        "name": "anyio",
+        "version": "4.11.0"
+      },
+      {
+        "name": "asciitree",
+        "version": "0.3.3"
+      },
+      {
+        "name": "certifi",
+        "version": "2025.10.5"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.4.4"
+      },
+      {
+        "name": "click",
+        "version": "8.3.0"
+      },
+      {
+        "name": "contourpy",
+        "version": "1.3.2"
+      },
+      {
+        "name": "cycler",
+        "version": "0.12.1"
+      },
+      {
+        "name": "dnspython",
+        "version": "2.8.0"
+      },
+      {
+        "name": "email-validator",
+        "version": "2.3.0"
+      },
+      {
+        "name": "exceptiongroup",
+        "version": "1.3.0"
+      },
+      {
+        "name": "fastapi",
+        "version": "0.120.4"
+      },
+      {
+        "name": "fastapi-cli",
+        "version": "0.0.14"
+      },
+      {
+        "name": "fastapi-cloud-cli",
+        "version": "0.3.1"
+      },
+      {
+        "name": "fasteners",
+        "version": "0.20"
+      },
+      {
+        "name": "fonttools",
+        "version": "4.60.1"
+      },
+      {
+        "name": "h11",
+        "version": "0.16.0"
+      },
+      {
+        "name": "httpcore",
+        "version": "1.0.9"
+      },
+      {
+        "name": "httptools",
+        "version": "0.7.1"
+      },
+      {
+        "name": "httpx",
+        "version": "0.28.1"
+      },
+      {
+        "name": "idna",
+        "version": "3.11"
+      },
+      {
+        "name": "imagecodecs",
+        "version": "2025.3.30"
+      },
+      {
+        "name": "ImageIO",
+        "version": "2.37.2"
+      },
+      {
+        "name": "itsdangerous",
+        "version": "2.2.0"
+      },
+      {
+        "name": "Jinja2",
+        "version": "3.1.6"
+      },
+      {
+        "name": "kiwisolver",
+        "version": "1.4.9"
+      },
+      {
+        "name": "lazy_loader",
+        "version": "0.4"
+      },
+      {
+        "name": "libtiff",
+        "version": "0.4.2"
+      },
+      {
+        "name": "markdown-it-py",
+        "version": "4.0.0"
+      },
+      {
+        "name": "MarkupSafe",
+        "version": "3.0.3"
+      },
+      {
+        "name": "matplotlib",
+        "version": "3.10.7"
+      },
+      {
+        "name": "mdurl",
+        "version": "0.1.2"
+      },
+      {
+        "name": "networkx",
+        "version": "3.4.2"
+      },
+      {
+        "name": "numcodecs",
+        "version": "0.13.1"
+      },
+      {
+        "name": "numpy",
+        "version": "2.2.6"
+      },
+      {
+        "name": "opencv-python",
+        "version": "4.12.0.88"
+      },
+      {
+        "name": "openslide-bin",
+        "version": "4.0.0.8"
+      },
+      {
+        "name": "openslide-python",
+        "version": "1.4.2"
+      },
+      {
+        "name": "orjson",
+        "version": "3.11.4"
+      },
+      {
+        "name": "packaging",
+        "version": "25.0"
+      },
+      {
+        "name": "pillow",
+        "version": "12.0.0"
+      },
+      {
+        "name": "pip",
+        "version": "25.3"
+      },
+      {
+        "name": "pybind11",
+        "version": "3.0.1"
+      },
+      {
+        "name": "pydantic",
+        "version": "2.12.3"
+      },
+      {
+        "name": "pydantic_core",
+        "version": "2.41.4"
+      },
+      {
+        "name": "pydantic-extra-types",
+        "version": "2.10.6"
+      },
+      {
+        "name": "pydantic-settings",
+        "version": "2.11.0"
+      },
+      {
+        "name": "Pygments",
+        "version": "2.19.2"
+      },
+      {
+        "name": "pyparsing",
+        "version": "3.2.5"
+      },
+      {
+        "name": "python-dateutil",
+        "version": "2.9.0.post0"
+      },
+      {
+        "name": "python-dotenv",
+        "version": "1.2.1"
+      },
+      {
+        "name": "python-multipart",
+        "version": "0.0.20"
+      },
+      {
+        "name": "PyYAML",
+        "version": "6.0.3"
+      },
+      {
+        "name": "requests",
+        "version": "2.32.5"
+      },
+      {
+        "name": "rich",
+        "version": "14.2.0"
+      },
+      {
+        "name": "rich-toolkit",
+        "version": "0.15.1"
+      },
+      {
+        "name": "rignore",
+        "version": "0.7.3"
+      },
+      {
+        "name": "scikit-image",
+        "version": "0.25.2"
+      },
+      {
+        "name": "scipy",
+        "version": "1.15.3"
+      },
+      {
+        "name": "sentry-sdk",
+        "version": "2.43.0"
+      },
+      {
+        "name": "setuptools",
+        "version": "80.9.0"
+      },
+      {
+        "name": "shapely",
+        "version": "2.1.2"
+      },
+      {
+        "name": "shellingham",
+        "version": "1.5.4"
+      },
+      {
+        "name": "six",
+        "version": "1.17.0"
+      },
+      {
+        "name": "sniffio",
+        "version": "1.3.1"
+      },
+      {
+        "name": "starlette",
+        "version": "0.49.3"
+      },
+      {
+        "name": "tifffile",
+        "version": "2025.5.10"
+      },
+      {
+        "name": "typer",
+        "version": "0.20.0"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.15.0"
+      },
+      {
+        "name": "typing-inspection",
+        "version": "0.4.2"
+      },
+      {
+        "name": "ujson",
+        "version": "5.11.0"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.5.0"
+      },
+      {
+        "name": "uvicorn",
+        "version": "0.38.0"
+      },
+      {
+        "name": "uvloop",
+        "version": "0.22.1"
+      },
+      {
+        "name": "watchfiles",
+        "version": "1.1.1"
+      },
+      {
+        "name": "websockets",
+        "version": "15.0.1"
+      },
+      {
+        "name": "wheel",
+        "version": "0.45.1"
+      },
+      {
+        "name": "zarr",
+        "version": "2.18.3"
+      }
+    ],
+    "aggregation": [
+      {
+        "name": "absl-py",
+        "version": "2.3.0"
+      },
+      {
+        "name": "altgraph",
+        "version": "0.17.4"
+      },
+      {
+        "name": "blinker",
+        "version": "1.8.2"
+      },
+      {
+        "name": "cachetools",
+        "version": "5.5.2"
+      },
+      {
+        "name": "certifi",
+        "version": "2025.4.26"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.4.2"
+      },
+      {
+        "name": "choreographer",
+        "version": "1.1.1"
+      },
+      {
+        "name": "click",
+        "version": "8.1.8"
+      },
+      {
+        "name": "cloudpickle",
+        "version": "3.1.1"
+      },
+      {
+        "name": "contourpy",
+        "version": "1.1.1"
+      },
+      {
+        "name": "cycler",
+        "version": "0.12.1"
+      },
+      {
+        "name": "Cython",
+        "version": "3.1.1"
+      },
+      {
+        "name": "detectron2",
+        "version": "0.1",
+        "editable_project_location": "/home/xjm/project/DoNet"
+      },
+      {
+        "name": "exceptiongroup",
+        "version": "1.3.0"
+      },
+      {
+        "name": "fire",
+        "version": "0.7.0"
+      },
+      {
+        "name": "Flask",
+        "version": "3.0.3"
+      },
+      {
+        "name": "Flask-Cors",
+        "version": "5.0.0"
+      },
+      {
+        "name": "fonttools",
+        "version": "4.57.0"
+      },
+      {
+        "name": "future",
+        "version": "1.0.0"
+      },
+      {
+        "name": "fvcore",
+        "version": "0.1.5.post20221221"
+      },
+      {
+        "name": "google-auth",
+        "version": "2.40.3"
+      },
+      {
+        "name": "google-auth-oauthlib",
+        "version": "1.0.0"
+      },
+      {
+        "name": "grpcio",
+        "version": "1.70.0"
+      },
+      {
+        "name": "idna",
+        "version": "3.10"
+      },
+      {
+        "name": "imagecodecs",
+        "version": "2023.3.16"
+      },
+      {
+        "name": "imageio",
+        "version": "2.35.1"
+      },
+      {
+        "name": "importlib_metadata",
+        "version": "8.5.0"
+      },
+      {
+        "name": "importlib_resources",
+        "version": "6.4.5"
+      },
+      {
+        "name": "iniconfig",
+        "version": "2.1.0"
+      },
+      {
+        "name": "iopath",
+        "version": "0.1.10"
+      },
+      {
+        "name": "itsdangerous",
+        "version": "2.2.0"
+      },
+      {
+        "name": "Jinja2",
+        "version": "3.1.6"
+      },
+      {
+        "name": "kaleido",
+        "version": "1.1.0"
+      },
+      {
+        "name": "kiwisolver",
+        "version": "1.4.7"
+      },
+      {
+        "name": "lazy_loader",
+        "version": "0.4"
+      },
+      {
+        "name": "logistro",
+        "version": "1.1.0"
+      },
+      {
+        "name": "Markdown",
+        "version": "3.7"
+      },
+      {
+        "name": "MarkupSafe",
+        "version": "2.1.5"
+      },
+      {
+        "name": "matplotlib",
+        "version": "3.7.5"
+      },
+      {
+        "name": "mmdet",
+        "version": "2.12.0",
+        "editable_project_location": "/home/xjm/project/ESNet-main"
+      },
+      {
+        "name": "narwhals",
+        "version": "1.42.1"
+      },
+      {
+        "name": "netron",
+        "version": "8.4.5"
+      },
+      {
+        "name": "networkx",
+        "version": "3.1"
+      },
+      {
+        "name": "numpy",
+        "version": "1.24.4"
+      },
+      {
+        "name": "oauthlib",
+        "version": "3.2.2"
+      },
+      {
+        "name": "opencv-python",
+        "version": "4.11.0.86"
+      },
+      {
+        "name": "orjson",
+        "version": "3.10.15"
+      },
+      {
+        "name": "packaging",
+        "version": "25.0"
+      },
+      {
+        "name": "pillow",
+        "version": "10.4.0"
+      },
+      {
+        "name": "pip",
+        "version": "24.2"
+      },
+      {
+        "name": "plotly",
+        "version": "6.3.0"
+      },
+      {
+        "name": "pluggy",
+        "version": "1.5.0"
+      },
+      {
+        "name": "portalocker",
+        "version": "3.0.0"
+      },
+      {
+        "name": "protobuf",
+        "version": "5.29.5"
+      },
+      {
+        "name": "pyasn1",
+        "version": "0.6.1"
+      },
+      {
+        "name": "pyasn1_modules",
+        "version": "0.4.2"
+      },
+      {
+        "name": "pybboxes",
+        "version": "0.1.6"
+      },
+      {
+        "name": "pycocotools",
+        "version": "2.0"
+      },
+      {
+        "name": "pydot",
+        "version": "4.0.0"
+      },
+      {
+        "name": "pyinstaller",
+        "version": "6.14.2"
+      },
+      {
+        "name": "pyinstaller-hooks-contrib",
+        "version": "2025.8"
+      },
+      {
+        "name": "pyparsing",
+        "version": "3.1.4"
+      },
+      {
+        "name": "pytest",
+        "version": "8.3.5"
+      },
+      {
+        "name": "pytest-timeout",
+        "version": "2.4.0"
+      },
+      {
+        "name": "python-dateutil",
+        "version": "2.9.0.post0"
+      },
+      {
+        "name": "PyWavelets",
+        "version": "1.4.1"
+      },
+      {
+        "name": "PyYAML",
+        "version": "6.0.2"
+      },
+      {
+        "name": "requests",
+        "version": "2.32.3"
+      },
+      {
+        "name": "requests-oauthlib",
+        "version": "2.0.0"
+      },
+      {
+        "name": "rsa",
+        "version": "4.9.1"
+      },
+      {
+        "name": "Rtree",
+        "version": "1.3.0"
+      },
+      {
+        "name": "sahi",
+        "version": "0.11.28"
+      },
+      {
+        "name": "scikit-image",
+        "version": "0.21.0"
+      },
+      {
+        "name": "scipy",
+        "version": "1.10.1"
+      },
+      {
+        "name": "setuptools",
+        "version": "75.1.0"
+      },
+      {
+        "name": "shapely",
+        "version": "2.0.7"
+      },
+      {
+        "name": "simplejson",
+        "version": "3.20.1"
+      },
+      {
+        "name": "six",
+        "version": "1.17.0"
+      },
+      {
+        "name": "tabulate",
+        "version": "0.9.0"
+      },
+      {
+        "name": "tensorboard",
+        "version": "2.14.0"
+      },
+      {
+        "name": "tensorboard-data-server",
+        "version": "0.7.2"
+      },
+      {
+        "name": "termcolor",
+        "version": "2.4.0"
+      },
+      {
+        "name": "terminaltables",
+        "version": "3.1.10"
+      },
+      {
+        "name": "tifffile",
+        "version": "2023.7.10"
+      },
+      {
+        "name": "tomli",
+        "version": "2.2.1"
+      },
+      {
+        "name": "torch",
+        "version": "1.8.1+cu101"
+      },
+      {
+        "name": "torchaudio",
+        "version": "0.8.1"
+      },
+      {
+        "name": "torchinfo",
+        "version": "1.8.0"
+      },
+      {
+        "name": "torchvision",
+        "version": "0.9.1+cu101"
+      },
+      {
+        "name": "tqdm",
+        "version": "4.67.1"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.13.2"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.2.3"
+      },
+      {
+        "name": "Werkzeug",
+        "version": "3.0.6"
+      },
+      {
+        "name": "wheel",
+        "version": "0.44.0"
+      },
+      {
+        "name": "yacs",
+        "version": "0.1.8"
+      },
+      {
+        "name": "zipp",
+        "version": "3.20.2"
+      }
+    ]
+  }
+}

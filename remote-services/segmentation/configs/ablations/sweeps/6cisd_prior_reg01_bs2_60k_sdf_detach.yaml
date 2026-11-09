@@ -1,0 +1,9 @@
+_BASE_: "6cisd_predbox_false_prior_reg01_bs2_60k.yaml"
+
+# Full CISD model with QAR + multi-task loss + VAE-SDF, but mask heads do not
+# backpropagate into VAE-SDF outputs (inv/amodal use detached SDF features).
+MODEL:
+  ROI_VGD_VAE:
+    DETACH_SDF_FOR_MASK_HEADS: True
+
+DESCRIPTION: cisd full model R101 bs2 60k, SDF detach for inv/amodal mask heads

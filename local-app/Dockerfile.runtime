@@ -1,0 +1,13 @@
+FROM crpi-mdau1pi02z1du6gp.cn-shanghai.personal.cr.aliyuncs.com/cdut/project:v11
+WORKDIR /app
+# PDF 病历识别 / 报告签章依赖（旧 runtime 镜像用户 site 未固化进层）
+USER root
+RUN pip install --no-cache-dir "PyMuPDF==1.24.9" \
+    && mkdir -p /app/static/uploads/qptiff_workflow_signatures \
+               /app/static/uploads/workflow_reports \
+               /app/static/uploads/qptiff_workflow_reports \
+    && chown -R appuser:appuser /app/static/uploads
+USER appuser
+COPY . .
+EXPOSE 5200
+CMD ["python", "app.py"]

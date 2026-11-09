@@ -1,0 +1,214 @@
+# Base config for VGD ablations.
+# Usage:
+#   python train_net.py --config-file configs/xxx.yaml
+# where xxx.yaml contains: _BASE_: "_base_vgd.yaml" and overrides dataset/backbone/etc.
+
+MODEL:
+  META_ARCHITECTURE: "GeneralizedRCNN"
+  MASK_ON: True
+
+  BACKBONE:
+    NAME: "build_resnet_fpn_backbone"
+    FREEZE_AT: 2
+  RESNETS:
+    DEPTH: 50
+    OUT_FEATURES: ["res2", "res3", "res4", "res5"]
+    NORM: "GN"
+  FPN:
+    IN_FEATURES: ["res2", "res3", "res4", "res5"]
+    OUT_CHANNELS: 256
+    NORM: "GN"
+
+  ANCHOR_GENERATOR:
+    SIZES: [[32], [64], [128], [256], [512]]
+    ASPECT_RATIOS: [[0.5, 1.0, 2.0]]
+
+  RPN:
+    IN_FEATURES: ["p2", "p3", "p4", "p5", "p6"]
+    PRE_NMS_TOPK_TRAIN: 2000
+    PRE_NMS_TOPK_TEST: 1000
+    POST_NMS_TOPK_TRAIN: 1000
+    POST_NMS_TOPK_TEST: 1000
+    LOSS_WEIGHT: 1.0
+  
+  ROI_HEADS:
+    NAME: "VGDROIHeads"
+    IN_FEATURES: ["p2", "p3", "p4", "p5"]
+    BATCH_SIZE_PER_IMAGE: 256
+    SCORE_THRESH_TEST: 0.5
+    TRAIN_ON_PRED_BOXES: False
+
+  ROI_BOX_HEAD:
+    NAME: "FastRCNNConvFCHead"
+    NUM_FC: 2
+    POOLER_RESOLUTION: 7
+    NORM: "GN" 
+    # TRAIN_ON_PRED_BOXES: False
+
+  ROI_VGD_COARSE_MASK_HEAD:
+    ENABLED: True
+    NAME: "VGDCoarseMaskRCNNConvUpsampleHead"
+    NUM_CONV: 4
+    POOLER_RESOLUTION: 14
+    POOLER_SAMPLING_RATIO: 0
+    POOLER_TYPE: "ROIAlignV2"
+    CONV_DIM: 256
+    NORM: "GN"
+    CLS_AGNOSTIC_MASK: False
+
+  ROI_VGD_VISIBLE_MASK_HEAD:
+    ENABLED: True
+    NAME: "VGDVisibleMaskRCNNConvUpsampleHead"
+    NUM_CONV: 4
+    POOLER_RESOLUTION: 14
+    POOLER_SAMPLING_RATIO: 0
+    POOLER_TYPE: "ROIAlignV2"
+    CONV_DIM: 256
+    NORM: "GN"
+    CLS_AGNOSTIC_MASK: False
+
+  ROI_VGD_INVISIBLE_MASK_HEAD:
+    ENABLED: True
+    NAME: "VGDInvisibleMaskRCNNConvUpsampleHead"
+    NUM_CONV: 4
+    POOLER_RESOLUTION: 14
+    POOLER_SAMPLING_RATIO: 0
+    POOLER_TYPE: "ROIAlignV2"
+    CONV_DIM: 256
+    NORM: "GN"
+    CLS_AGNOSTIC_MASK: False
+    FOCAL_LOSS_ENABLED: False
+    FOCAL_LOSS_ALPHA: 0.25
+    FOCAL_LOSS_GAMMA: 2.0
+
+  ROI_VGD_AMODAL_MASK_HEAD:
+    ENABLED: True
+    NAME: "VGDAmodalMaskRCNNHead"
+    NUM_CONV: 4
+    POOLER_RESOLUTION: 14
+    POOLER_SAMPLING_RATIO: 0
+    POOLER_TYPE: "ROIAlignV2"
+    CONV_DIM: 256
+    NORM: "GN"
+    GT_FIELD: "gt_masks"
+    CLS_AGNOSTIC_MASK: False
+    USE_SKIP_CONNECTION: True
+
+  ROI_VGD_VAE:
+    ENABLED: True
+    REC_REDUCTION: "mean"
+    # Stop inv/amodal mask losses from backpropagating into VAE-SDF outputs.
+    DETACH_SDF_FOR_MASK_HEADS: False
+    # Dedicated ROI feature source for VAE/invisible conditioning.
+    POOLER_RESOLUTION: 14
+    POOLER_SAMPLING_RATIO: 0
+    POOLER_TYPE: "ROIAlignV2"
+
+  ROI_VGD_FUSION:
+    COARSE_INNER_TO_VISIBLE: True
+
+  ROI_VGD_AMODAL_CONSISTENCY:
+    ENABLED: true
+    UNION_INFERENCE: false
+    W_VISIBLE: 1.0
+    W_INVISIBLE: 2.0
+
+  ROI_VGD_SDF_MIXING:
+    ENABLED: True
+    START_ITER: 2500
+    END_ITER: 5000
+    MIXING_MODE: "linear"
+
+  ROI_VGD_SDF_QUALITY_RESCORER:
+    ENABLED: False
+    LOSS_WEIGHT: 1.0
+    QUALITY_SCORE_THRESH: 0.5
+    MIN_QUALITY_THRESH: 0.0
+    MASK_TYPE: "amodal"
+    CONV_DIM: 8
+    IOU_LOSS_WEIGHT: 1.0
+    SDF_LOSS_WEIGHT: 1.0
+    QUALITY_FUSE_MODE: "blend"
+    QUALITY_FUSE_ALPHA: 0.5
+    QUALITY_FUSE_POWER: 1.0
+    FUSE_MODE: "blend"
+    FUSE_ALPHA: 0.35
+    FUSE_POWER: 1.0
+    RESCUE_TOPK: 0
+
+  ROI_VGD_CBAM:
+    ENABLED: True
+    RATIO: 16
+    KERNEL_SIZE: 7
+
+  ROI_VGD_EMA:
+    ENABLED: False
+    FACTOR: 32
+
+  ROI_MASK_HEAD:
+    NAME: "MaskRCNNConvUpsampleHead"
+    NUM_CONV: 4
+    POOLER_RESOLUTION: 14
+
+DATASETS:
+  TRAIN: ()
+  TEST: ()
+
+DATALOADER:
+  NUM_WORKERS: 4
+  SAMPLER_TRAIN: "TrainingSampler"
+
+SOLVER:
+  IMS_PER_BATCH: 2
+  BASE_LR: 0.005
+  WARMUP_ITERS: 1000
+  WEIGHT_DECAY: 0.0001
+  MAX_ITER: 20000
+  STEPS: (16000, 18000)
+  GAMMA: 0.1
+  CHECKPOINT_PERIOD: 30000
+  MOMENTUM: 0.9
+  CLIP_GRADIENTS:
+    ENABLED: True
+    CLIP_TYPE: "norm"
+    CLIP_VALUE: 1.0
+    NORM_TYPE: 2.0
+
+INPUT:
+  MIN_SIZE_TRAIN: (640, 672, 704, 736, 768, 800)
+  MAX_SIZE_TRAIN: 1333
+  MIN_SIZE_TEST: 800
+  MAX_SIZE_TEST: 1333
+  # Extra augmentations implemented in projects/VGDoNet/datasets/vgdonet_dataset_mapper.py
+  VGD_AUG:
+    ENABLED: False
+    BRIGHTNESS_ENABLED: False
+    BRIGHTNESS_MIN: 0.9
+    BRIGHTNESS_MAX: 1.1
+    BRIGHTNESS_PROB: 0.5
+    CONTRAST_ENABLED: False
+    CONTRAST_MIN: 0.9
+    CONTRAST_MAX: 1.1
+    CONTRAST_PROB: 0.5
+    SATURATION_ENABLED: False
+    SATURATION_MIN: 0.9
+    SATURATION_MAX: 1.1
+    SATURATION_PROB: 0.5
+    LIGHTING_ENABLED: False
+    LIGHTING_SCALE: 0.1
+    LIGHTING_PROB: 0.3
+    ROTATION_ENABLED: False
+    ROTATION_MIN: -10.0
+    ROTATION_MAX: 10.0
+    ROTATION_PROB: 0.3
+    ROTATION_EXPAND: False
+
+TEST:
+  EVAL_PERIOD: 1000
+  EXPECT_BEST_METRIC: "segm_AP"  # Choose from ["segm_AP", "AJI", "F1", "Dice"]
+
+VIS_PERIOD: 1000
+
+OUTPUT_DIR: "./output"
+
+VERSION: 2

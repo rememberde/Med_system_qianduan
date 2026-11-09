@@ -1,0 +1,9 @@
+_BASE_: "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/configs/local/donet_cell_0523_vgdonet_full.yaml"
+DESCRIPTION: "Cell-only background and mild brightness finetune, 20261017; YOLO fluorescence unchanged"
+MODEL:
+  WEIGHTS: "/home/xjm/project/VGDoNet_migration/projects/VGDoNet/deployed_models/cell_dim_aug_20261017/model_inference.pth"
+  ROI_HEADS:
+    NUM_CLASSES: 1
+DATALOADER:
+  FILTER_EMPTY_ANNOTATIONS: False
+VERSION: 2

@@ -1,0 +1,19 @@
+# 建议:
+# (1) path 最好存放绝对路径, 因为相对路径是相对于 ultralytics, 不是相对这个 yaml 文件了.
+# (2) 只用填写 path, train, val, nc, names 这几个
+# (3) 标签是是默认与 images 同一级路径, 如上图, 不用填写.
+# (4) nc 是标签的种类
+# (5) names 是一个映射关系, 假设 YOLO 预测的输出是 0, 它会根据 yaml 中的 names 进行替换输出, 如下为 manhole-close, 根据需要自己改动.
+# (6) 训练的标签一般是数字, 从 0 开始.
+path: /home/xjm/project/yolo/datatset  # 数据集的根目录路径
+train: images/train     # 训练集的图片路径（相对于 path 的相对路径）
+val: images/val       # 验证集的图片路径（相对于 path 的相对路径）
+
+# Number of classes
+nc: 2 
+
+# Class names
+names:
+  0: redPoint
+  1: greenPoint
+  

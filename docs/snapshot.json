@@ -1,0 +1,13 @@
+{
+  "date": "2026-10-20",
+  "local_head": "fd6d156a4cf826a6797bdf526316e3541b90f41a",
+  "viewer_head": "fb24baa5f055892218c7003806543f55c41e5ec4",
+  "working_tree_changes_included": true,
+  "git_history_included": false,
+  "redacted_files": [
+    "local-app/dist/js/chunk-vendors.2db0320a.js",
+    "local-app/qptiff_workflow/viewer/js/chunk-vendors.e018364e.js"
+  ],
+  "runtime_data_included": false,
+  "weights_included": false
+}

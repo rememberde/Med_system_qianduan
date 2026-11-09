@@ -1,0 +1,7 @@
+FROM nginx:alpine
+
+# Bundle gateway config and static assets for pure-image deployment.
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY dist /usr/share/nginx/html/qptiff_tile
+COPY dist_wy /usr/share/nginx/html/flow_cyto_study
+COPY qptiff_workflow /usr/share/nginx/html/qptiff_workflow

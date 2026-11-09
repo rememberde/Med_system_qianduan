@@ -1,0 +1,22 @@
+* text=auto
+
+# 脚本必须保持 LF，否则 Linux/Docker 里执行会报 bad interpreter
+*.sh text eol=lf
+*.bash text eol=lf
+Dockerfile* text eol=lf
+nginx.conf text eol=lf
+docker-compose.yml text eol=lf
+
+# 二进制资源，禁止任何换行转换
+*.TTF binary
+*.ttf binary
+*.otf binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.qptiff binary
+*.pt binary
+*.pth binary

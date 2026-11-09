@@ -1,0 +1,53 @@
+{
+  "images": [
+    {
+      "id": 1,
+      "file_name": "synthetic-cell.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": 2,
+      "file_name": "synthetic-background.png",
+      "width": 512,
+      "height": 512
+    }
+  ],
+  "categories": [
+    {
+      "id": 1,
+      "name": "cell"
+    }
+  ],
+  "annotations": [
+    {
+      "id": 1,
+      "image_id": 1,
+      "category_id": 1,
+      "segmentation": [
+        [
+          160,
+          230,
+          180,
+          185,
+          220,
+          185,
+          240,
+          230,
+          220,
+          275,
+          180,
+          275
+        ]
+      ],
+      "bbox": [
+        160,
+        185,
+        80,
+        90
+      ],
+      "area": 5400,
+      "iscrowd": 0
+    }
+  ]
+}

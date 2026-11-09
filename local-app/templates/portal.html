@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>项目导航首页</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .container {
+            text-align: center;
+            background: white;
+            padding: 3rem;
+            border-radius: 15px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            max-width: 600px;
+            width: 90%;
+        }
+        h1 {
+            color: #2c3e50;
+            margin-bottom: 2rem;
+            font-size: 2rem;
+        }
+        .button-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 1.5rem;
+        }
+        .nav-button {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1.2rem;
+            font-size: 1.1rem;
+            font-weight: 600;
+            text-decoration: none;
+            color: white;
+            border-radius: 8px;
+            transition: all 0.3s ease;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .nav-button:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 12px rgba(0,0,0,0.15);
+        }
+        /* 细胞标注系统 - 蓝色 */
+        .btn-flask {
+            background-color: #3498db;
+        }
+        .btn-flask:hover {
+            background-color: #2980b9;
+        }
+        /* Qptiff 切片查看器 - 绿色 */
+        .btn-qptiff {
+            background-color: #2ecc71;
+        }
+        .btn-qptiff:hover {
+            background-color: #27ae60;
+        }
+        /* 流式细胞学研究 - 紫色 */
+        .btn-flow {
+            background-color: #9b59b6;
+        }
+        .btn-flow:hover {
+            background-color: #8e44ad;
+        }
+        /* 编号识别系统 - 橙色 */
+        .btn-id-system {
+            background-color: #e67e22;
+        }
+        .btn-id-system:hover {
+            background-color: #d35400;
+        }
+        .footer {
+            margin-top: 2rem;
+            color: #7f8c8d;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>CDUT 细胞学研究系统门户</h1>
+        <div class="button-grid">
+            <a href="/home" class="nav-button btn-flask">
+                进入：细胞标注系统 (Annotation System)
+            </a>
+            <a href="/qptiff_tile/" class="nav-button btn-qptiff">
+                进入：Qptiff 切片查看器 (Qptiff Tile)
+            </a>
+            <a href="/flow_cyto_study/" class="nav-button btn-flow">
+                进入：流式细胞学研究 (Flow Cyto Study)
+            </a>
+            <a href="/id_system/" class="nav-button btn-id-system">
+                进入：编号识别系统 (ID Recognition System)
+            </a>
+        </div>
+        <div class="footer">
+            &copy; 2026 成都理工大学 (CDUT) - 细胞学课题组
+        </div>
+    </div>
+</body>
+</html>

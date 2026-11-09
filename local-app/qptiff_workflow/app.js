@@ -1,0 +1,1777 @@
+const roles = {
+    submitter: {
+        label: '送检人员',
+        mark: '送',
+        desc: '填写病历信息，上传样本和附件，提交送检任务。',
+        summary: '上传病历、提交送检单并查看进度',
+        tasks: [
+            ['填写病历信息', '登记患者基础信息和样本编号。'],
+            ['上传 qptiff 文件', '上传待处理的 qptiff 文件。'],
+            ['提交送检任务', '生成待处理任务，等待医生处理。'],
+        ],
+    },
+    doctor: {
+        label: '医生',
+        mark: '医',
+        desc: '进入切片查看器，完成 qptiff 上传和判读。',
+        summary: '接收送检任务，完成细胞处理和结果提交',
+        tasks: [
+            ['查看待处理任务', '接收送检人员提交的样本和病历信息。'],
+            ['处理切片图像', '在切片查看器内完成上传、查看、分割和荧光点检测。'],
+            ['提交医生结果', '保存判读结论并转交审核人员。'],
+        ],
+    },
+    reviewer: {
+        label: '审核人员',
+        mark: '审',
+        desc: '审核医生提交的结果，签字后归档到服务器，并可随时回看。',
+        summary: '查看医生报告，签字归档后可回看服务器 PDF',
+        tasks: [
+            ['查看 PDF', '打开医生提交的报告预览。'],
+            ['审核签字', '确认无误后上传电子签，报告自动归档到服务器。'],
+            ['回看 / 下载', '已归档病例可再次打开预览，也可下载到本地。'],
+        ],
+    },
+    admin: {
+        label: '管理员',
+        mark: '管',
+        desc: '审核 qptiff 多用户系统的注册申请。',
+        summary: '审核送检人员、医生和审核人员的注册申请',
+        tasks: [
+            ['查看注册申请', '查看待审批账号、申请角色和状态。'],
+            ['通过或拒绝', '审核后创建正式账号，或拒绝无效申请。'],
+            ['维护用户入口', '后续接入用户停用、重置密码和权限调整。'],
+        ],
+    },
+};
+
+function renderProbeOptions(selectedName = '') {
+    return window.renderFishProbeOptions?.(selectedName)
+        || '<option value="">请选择探针名称</option>';
+}
+
+function getProbePayloadByName(name) {
+    return window.getFishProbePayloadByName?.(name)
+        || { probeName: name || '', probeType: '', probeNormalSignal: '' };
+}
+
+function formatProbeText(data) {
+    return window.formatFishProbeText?.(data)
+        || (data?.probe_name || data?.probeName || '未填写');
+}
+
+const view = document.getElementById('view');
+const accountBar = document.getElementById('accountBar');
+let currentUser = null;
+let qptiffUploadResult = null;
+let qptiffUploadController = null;
+
+const QPTIFF_CHUNK_SIZE = 2 * 1024 * 1024;
+
+function setRoute(route) {
+    window.location.hash = route;
+}
+
+function getRoute() {
+    return window.location.hash.replace(/^#\/?/, '') || 'login';
+}
+
+function parseRoute(route = getRoute()) {
+    if (route.startsWith('review/')) {
+        return {
+            name: 'review',
+            caseId: route.slice('review/'.length),
+        };
+    }
+    return { name: route };
+}
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+    }[ch]));
+}
+
+/** 库内时间为 UTC；无时区后缀时按 UTC 解析，再显示为中国时区。 */
+function formatChinaTime(value) {
+    if (!value) return '';
+    const raw = String(value).trim();
+    const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw}Z`;
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        hour12: false,
+    });
+}
+
+async function apiFetch(url, options = {}) {
+    const targetUrl = url.startsWith('/') ? url : '/' + url;
+    const response = await fetch(targetUrl, {
+        credentials: 'same-origin',
+        headers: {
+            ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+            ...(options.headers || {}),
+        },
+        ...options,
+    });
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!response.ok) {
+        if (response.status === 401) {
+            const isLoginRequest = new URL(targetUrl, location.origin).pathname === '/api/qptiff_workflow/login';
+            if (isLoginRequest) {
+                throw new Error(data.error || data.message || '用户名、密码或角色不正确');
+            }
+            currentUser = null;
+            updateAccountBar();
+            if (!location.hash.includes('login')) {
+                setRoute('login');
+                render();
+            }
+            throw new Error('登录已过期，请重新登录');
+        }
+        throw new Error(data.error || data.message || '请求失败');
+    }
+    return data;
+}
+
+async function loadCurrentUser() {
+    try {
+        currentUser = await apiFetch('/api/qptiff_workflow/me');
+    } catch (error) {
+        currentUser = null;
+    }
+}
+
+async function updateAccountBar() {
+    if (!currentUser) {
+        accountBar.innerHTML = '';
+        return;
+    }
+
+    const showNotifications = currentUser.role === 'doctor' || currentUser.role === 'reviewer';
+    let notifHtml = '';
+    if (showNotifications) {
+        let unreadCount = 0;
+        try {
+            const notifRes = await apiFetch('/api/qptiff_workflow/notifications');
+            unreadCount = notifRes.unread_count || 0;
+            window.userNotifications = notifRes.notifications || [];
+        } catch (e) {
+            console.warn('读取通知失败:', e);
+            window.userNotifications = [];
+        }
+        const badgeHtml = unreadCount > 0 ? `<span class="notif-badge">${unreadCount > 99 ? '99+' : unreadCount}</span>` : '';
+        notifHtml = `
+            <div class="notif-wrap">
+                <button type="button" class="notif-bell-btn" data-toggle-notif aria-label="消息通知" title="消息">
+                    <svg class="notif-bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M12 22a2.2 2.2 0 0 0 2.2-2.2h-4.4A2.2 2.2 0 0 0 12 22Zm7-6.2V11a7 7 0 1 0-14 0v4.8L3 17.8V19h18v-1.2l-2-1.8Z"/>
+                    </svg>
+                    ${badgeHtml}
+                </button>
+                <div id="notifDropdown" class="notif-dropdown hidden"></div>
+            </div>
+        `;
+    } else {
+        window.userNotifications = [];
+    }
+
+    accountBar.innerHTML = `
+        ${notifHtml}
+        <span class="account-pill">${currentUser.role_label} · ${currentUser.username}</span>
+        <button type="button" data-logout>退出登录</button>
+    `;
+
+    accountBar.querySelector('[data-logout]').addEventListener('click', async () => {
+        await apiFetch('/api/qptiff_workflow/logout', { method: 'POST', body: '{}' });
+        currentUser = null;
+        setRoute('login');
+        render();
+    });
+
+    if (!showNotifications) return;
+
+    const notifBtn = accountBar.querySelector('[data-toggle-notif]');
+    const notifDropdown = accountBar.querySelector('#notifDropdown');
+    notifBtn?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        notifDropdown.classList.toggle('hidden');
+        if (!notifDropdown.classList.contains('hidden')) {
+            renderNotificationDropdown(notifDropdown);
+        }
+    });
+    if (!window.__notifOutsideBound) {
+        window.__notifOutsideBound = true;
+        document.addEventListener('click', (event) => {
+            const wrap = document.querySelector('.notif-wrap');
+            const dropdown = document.getElementById('notifDropdown');
+            if (!wrap || !dropdown || dropdown.classList.contains('hidden')) return;
+            if (!wrap.contains(event.target)) {
+                dropdown.classList.add('hidden');
+            }
+        });
+    }
+}
+
+function renderNotificationDropdown(container) {
+    const notifications = window.userNotifications || [];
+    if (!notifications.length) {
+        container.innerHTML = `
+            <div class="notif-dropdown__head">消息通知</div>
+            <div class="notif-dropdown__empty">暂无消息通知</div>
+        `;
+        return;
+    }
+    container.innerHTML = `
+        <div class="notif-dropdown__head">
+            <strong>消息通知 (${notifications.length})</strong>
+            <button type="button" class="notif-mark-all" data-mark-all-read>全部标为已读</button>
+        </div>
+        <div class="notif-list">
+            ${notifications.map(item => `
+                <div class="notif-item${item.is_read ? '' : ' is-unread'}" data-case-id="${item.case_id}">
+                    <div class="notif-item__title${item.type === 'rejected' ? ' is-rejected' : ''}">${escapeHtml(item.title)}</div>
+                    <div class="notif-item__msg">${escapeHtml(item.message)}</div>
+                    <div class="notif-item__time">${formatChinaTime(item.created_at)}</div>
+                </div>
+            `).join('')}
+        </div>
+    `;
+
+    container.querySelector('[data-mark-all-read]')?.addEventListener('click', async () => {
+        try {
+            await apiFetch('/api/qptiff_workflow/notifications/read_all', { method: 'POST', body: '{}' });
+            window.userNotifications.forEach(n => n.is_read = true);
+            updateAccountBar();
+        } catch (e) {
+            console.error(e);
+        }
+    });
+
+    container.querySelectorAll('.notif-item').forEach(el => {
+        el.addEventListener('click', async () => {
+            const caseId = el.dataset.caseId;
+            if (caseId) {
+                if (currentUser?.role === 'reviewer') {
+                    setRoute(`review/${caseId}`);
+                    render();
+                } else if (currentUser?.role === 'doctor') {
+                    window.location.assign(`/qptiff_workflow/viewer/?case_id=${encodeURIComponent(caseId)}`);
+                }
+            }
+        });
+    });
+}
+
+function renderLogin() {
+    updateAccountBar();
+    view.innerHTML = `
+        <section class="panel auth-panel auth-panel--solo">
+            <form class="auth-card" data-login-form>
+                <h3>账号登录</h3>
+                <label>用户名<input name="username" autocomplete="username" required></label>
+                <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+                <fieldset class="role-fieldset">
+                    <legend>角色</legend>
+                    <div class="role-seg" role="radiogroup" aria-label="角色">
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="submitter" required checked>
+                            <span>送检人员</span>
+                        </label>
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="doctor">
+                            <span>医生</span>
+                        </label>
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="reviewer">
+                            <span>审核人员</span>
+                        </label>
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="admin">
+                            <span>管理员</span>
+                        </label>
+                    </div>
+                </fieldset>
+                <div id="authMessage" class="recognize-status hidden" hidden></div>
+                <div class="actions auth-actions">
+                    <button class="primary auth-submit" type="submit">登录</button>
+                    <button type="button" class="auth-link" data-route="register">申请账号</button>
+                </div>
+            </form>
+        </section>
+    `;
+    bindRouteActions();
+    view.querySelector('[data-login-form]').addEventListener('submit', handleLogin);
+}
+
+async function handleLogin(event) {
+    event.preventDefault();
+    const message = document.getElementById('authMessage');
+    const formData = new FormData(event.currentTarget);
+    try {
+        currentUser = await apiFetch('/api/qptiff_workflow/login', {
+            method: 'POST',
+            body: JSON.stringify(Object.fromEntries(formData.entries())),
+        });
+        setRoute(currentUser.role);
+        render();
+    } catch (error) {
+        if (message) {
+            message.hidden = false;
+            message.textContent = error.message;
+            message.className = 'recognize-status warning';
+        }
+    }
+}
+
+function renderRegister() {
+    updateAccountBar();
+    view.innerHTML = `
+        <section class="panel auth-panel auth-panel--solo">
+            <form class="auth-card" data-register-form>
+                <h3>注册申请</h3>
+                <label>用户名<input name="username" autocomplete="username" required></label>
+                <label>密码<input name="password" type="password" autocomplete="new-password" required></label>
+                <fieldset class="role-fieldset">
+                    <legend>申请角色</legend>
+                    <div class="role-seg" role="radiogroup" aria-label="申请角色">
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="submitter" required checked>
+                            <span>送检人员</span>
+                        </label>
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="doctor">
+                            <span>医生</span>
+                        </label>
+                        <label class="role-seg__item">
+                            <input type="radio" name="role" value="reviewer">
+                            <span>审核人员</span>
+                        </label>
+                    </div>
+                </fieldset>
+                <div id="registerMessage" class="recognize-status">用户名 3-30 位；密码至少 8 位，包含字母和数字或下划线。</div>
+                <div class="actions auth-actions">
+                    <button class="primary auth-submit" type="submit">提交申请</button>
+                    <button type="button" class="auth-link" data-route="login">返回登录</button>
+                </div>
+            </form>
+        </section>
+    `;
+    bindRouteActions();
+    view.querySelector('[data-register-form]').addEventListener('submit', handleRegister);
+}
+
+async function handleRegister(event) {
+    event.preventDefault();
+    const message = document.getElementById('registerMessage');
+    const formData = new FormData(event.currentTarget);
+    try {
+        const result = await apiFetch('/api/qptiff_workflow/register', {
+            method: 'POST',
+            body: JSON.stringify(Object.fromEntries(formData.entries())),
+        });
+        message.textContent = result.message;
+        message.className = 'recognize-status success';
+    } catch (error) {
+        message.textContent = error.message;
+        message.className = 'recognize-status warning';
+    }
+}
+
+function ensureLogin() {
+    if (!currentUser) {
+        renderLogin();
+        return false;
+    }
+    return true;
+}
+
+function renderSubmitter(role) {
+    if (!ensureLogin()) return;
+    qptiffUploadResult = null;
+    if (qptiffUploadController) {
+        qptiffUploadController.abort();
+        qptiffUploadController = null;
+    }
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(role)}
+            <div class="submitter-layout compact">
+                <div class="case-panel">
+                    <section class="upload-strip">
+                        <div>
+                            <h3>PDF 病历识别</h3>
+                            <div id="selectedPdfName" class="selected-file">尚未选择 PDF 文件</div>
+                        </div>
+                        <div class="upload-actions">
+                            <label class="file-button" data-pdf-picker>选择 PDF<input id="medicalPdf" type="file" accept=".pdf,application/pdf"></label>
+                            <button type="button" class="sample-file-btn sample-file-btn--inline" data-use-sample-pdf>使用示例病历</button>
+                            <button class="primary hidden" type="button" data-recognize-pdf>识别并填入</button>
+                        </div>
+                    </section>
+                    <div id="samplePdfDialog" class="sample-dialog hidden" hidden>
+                        <div class="sample-dialog__panel" role="dialog" aria-label="选择示例病历">
+                            <div class="sample-dialog__head">
+                                <strong>选择示例病历 PDF</strong>
+                                <button type="button" class="sample-dialog__close" data-close-sample-pdf-dialog aria-label="关闭">×</button>
+                            </div>
+                            <p class="muted sample-dialog__hint">可直接选用项目内置示例病历，无需本地 PDF。</p>
+                            <div id="samplePdfList" class="sample-pdf-list"></div>
+                        </div>
+                    </div>
+                    <div id="recognizeStatus" class="recognize-status hidden"></div>
+                    <section class="form-section">
+                        <div class="section-title">
+                            <div><h3>病历信息</h3></div>
+                            <button type="button" data-clear-form>清空表单</button>
+                        </div>
+                        <div class="form-grid">
+                            <label>病理号<input id="pathologyNo" placeholder="请输入病理号"></label>
+                            <label>患者姓名<input id="patientName" placeholder="请输入患者姓名"></label>
+                            <label>性别<input id="gender" placeholder="男 / 女"></label>
+                            <label>年龄<input id="age" placeholder="请输入年龄"></label>
+                            <label>门诊号<input id="outpatientNo" placeholder="请输入门诊号"></label>
+                            <label>床号<input id="bedNo" placeholder="请输入床号"></label>
+                            <label>样本编号<input id="sampleId" placeholder="默认使用病理号"></label>
+                            <label>送检账号
+                                <input id="submitDoctorDisplay" type="text" readonly>
+                            </label>
+                            <label>分配医生
+                                <select id="assignedDoctorUsername">
+                                    <option value="">加载中...</option>
+                                </select>
+                            </label>
+                            <label>探针名称
+                                <select id="probeName">
+                                    ${renderProbeOptions()}
+                                </select>
+                            </label>
+                        </div>
+                    </section>
+                    <section class="form-section">
+                        <div class="section-title"><div><h3>样本文件</h3></div></div>
+                        <div class="upload-card-grid">
+                            <div class="qptiff-upload-block">
+                                <label class="qptiff-dropzone" data-qptiff-dropzone>
+                                    <input id="qptiffFile" type="file" accept=".qptiff,.tif,.tiff">
+                                    <span class="upload-icon">⬆</span>
+                                    <strong>点击或拖拽 <b>.qptiff</b> 文件到此处</strong>
+                                    <em id="qptiffFileName">尚未选择文件</em>
+                                    <div id="qptiffProgress" class="upload-progress hidden">
+                                        <div class="upload-progress-head">
+                                            <span id="qptiffProgressPercent">0%</span>
+                                            <span id="qptiffProgressStage">等待选择文件</span>
+                                        </div>
+                                        <div class="upload-progress-track">
+                                            <span id="qptiffProgressBar"></span>
+                                        </div>
+                                    </div>
+                                </label>
+                                <button type="button" class="sample-file-btn" data-use-sample-qptiff>
+                                    使用示例文件
+                                </button>
+                            </div>
+                            <label class="upload-card">
+                                <input id="signatureFile" type="file" accept=".png,.jpg,.jpeg">
+                                <span class="upload-icon">签</span>
+                                <strong>上传电子签名</strong>
+                                <em id="signatureFileName">支持 PNG / JPG</em>
+                            </label>
+                        </div>
+                    </section>
+                    <div id="sampleFileDialog" class="sample-dialog hidden" hidden>
+                        <div class="sample-dialog__panel" role="dialog" aria-label="选择示例文件">
+                            <div class="sample-dialog__head">
+                                <strong>选择示例文件</strong>
+                                <button type="button" class="sample-dialog__close" data-close-sample-dialog aria-label="关闭">×</button>
+                            </div>
+                            <p class="muted sample-dialog__hint">与查看器共用已上传切片；没有本地 .qptiff 时可直接选用。</p>
+                            <div id="sampleFileList" class="sample-file-list">正在加载...</div>
+                        </div>
+                    </div>
+                    <div id="submitProgress" class="submit-progress hidden">
+                        <div class="upload-progress-head">
+                            <span id="submitProgressPercent">0%</span>
+                            <span id="submitProgressStage">等待提交</span>
+                        </div>
+                        <div class="upload-progress-track">
+                            <span id="submitProgressBar"></span>
+                        </div>
+                    </div>
+                    <div class="actions sticky-actions">
+                        <button class="primary" type="button" data-submit-case>提交送检</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+    `;
+    const submitterDisplay = document.getElementById('submitDoctorDisplay');
+    if (submitterDisplay) {
+        submitterDisplay.value = currentUser?.username || '';
+    }
+    bindSubmitterActions();
+    loadAssignedDoctorOptions();
+}
+
+function renderDoctor() {
+    if (!ensureLogin()) return;
+    renderCaseListWorkspace('doctor', '医生病例列表', '进入查看器', 'assignedDoctor');
+}
+
+function renderReviewer(role) {
+    if (!ensureLogin()) return;
+    renderCaseListWorkspace('reviewer', '审核病例列表', '进入审核页', 'assignedReviewer', {
+        hideTasks: true,
+    });
+}
+
+async function renderReviewerCase(caseId) {
+    if (!ensureLogin()) return;
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(roles.reviewer)}
+            <div class="review-board">
+                <div class="review-board__head">
+                    <div>
+                        <h2 id="reviewPageTitle">审核 PDF</h2>
+                        <p id="reviewPageSubtitle" class="muted">核对报告后上传签名并归档。</p>
+                    </div>
+                    <div class="actions">
+                        <button type="button" data-back-review>返回列表</button>
+                        <button type="button" class="primary" data-refresh-review>刷新预览</button>
+                        <button type="button" class="btn-danger" data-reject-review>退回修改</button>
+                        <button type="button" data-download-review>下载 PDF</button>
+                    </div>
+                </div>
+                <div id="reviewCaseState" class="recognize-status loading">正在加载病例信息...</div>
+                <div class="task-card review-meta-card">
+                    <div class="section-title">
+                        <div><h3>病例摘要</h3></div>
+                    </div>
+                    <div id="reviewCaseSummary" class="review-summary"></div>
+                    <div class="review-signoff">
+                        <div class="review-signature-row">
+                            <label class="review-signature-drop" for="reviewSignatureFile" id="reviewSignatureDrop">
+                                <div id="reviewSignaturePreview" class="review-signature-drop__body"></div>
+                                <input id="reviewSignatureFile" type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg">
+                            </label>
+                            <button class="review-signature-clear hidden" type="button" data-clear-review-signature>清空</button>
+                            <button type="button" class="primary review-archive-btn" data-archive-review>确认归档</button>
+                        </div>
+                        <div id="reviewSignatureState" class="review-signature-hint" hidden></div>
+                    </div>
+                </div>
+                <div class="task-card review-preview-card">
+                    <div class="section-title">
+                        <div><h3>PDF 预览</h3></div>
+                        <span id="reviewPdfHint" class="muted">服务器归档预览</span>
+                    </div>
+                    <iframe id="reviewPdfFrame" class="review-pdf-frame" title="审核 PDF 预览"></iframe>
+                </div>
+            </div>
+        </section>
+    `;
+
+    const stateNode = document.getElementById('reviewCaseState');
+    const summaryNode = document.getElementById('reviewCaseSummary');
+    const signatureStateNode = document.getElementById('reviewSignatureState');
+    const signaturePreviewNode = document.getElementById('reviewSignaturePreview');
+    const pdfFrame = document.getElementById('reviewPdfFrame');
+    const signatureInput = document.getElementById('reviewSignatureFile');
+    const signatureDrop = document.getElementById('reviewSignatureDrop');
+    const clearSignatureBtn = view.querySelector('[data-clear-review-signature]');
+    const rejectBtn = view.querySelector('[data-reject-review]');
+    const archiveBtn = view.querySelector('[data-archive-review]');
+    const titleNode = document.getElementById('reviewPageTitle');
+    const subtitleNode = document.getElementById('reviewPageSubtitle');
+    const pdfHintNode = document.getElementById('reviewPdfHint');
+    let caseData = null;
+
+    const isArchived = () => caseData?.status === 'reviewed';
+    const hasReviewerSignature = () => {
+        const sig = caseData?.signatures?.reviewer;
+        return !!(sig?.dataUrl || sig?.filePath);
+    };
+
+    const setSignatureHint = (text, type = '') => {
+        if (!signatureStateNode) return;
+        if (!text) {
+            signatureStateNode.hidden = true;
+            signatureStateNode.textContent = '';
+            signatureStateNode.className = 'review-signature-hint';
+            return;
+        }
+        signatureStateNode.hidden = false;
+        signatureStateNode.textContent = text;
+        signatureStateNode.className = `review-signature-hint${type ? ` is-${type}` : ''}`;
+    };
+
+    const syncArchiveUi = () => {
+        const archived = isArchived();
+        const signed = hasReviewerSignature();
+        if (titleNode) titleNode.textContent = archived ? '归档 PDF' : '审核 PDF';
+        if (subtitleNode) {
+            subtitleNode.textContent = archived
+                ? '已归档，可预览或下载服务器 PDF。'
+                : '核对报告后上传签名并归档。';
+        }
+        if (pdfHintNode) {
+            pdfHintNode.textContent = archived ? '已归档' : '预览';
+        }
+        if (rejectBtn) rejectBtn.classList.toggle('hidden', archived);
+        if (archiveBtn) {
+            archiveBtn.classList.toggle('hidden', archived);
+            archiveBtn.disabled = !signed;
+            archiveBtn.textContent = '确认归档';
+        }
+        if (signatureDrop) {
+            signatureDrop.classList.toggle('is-readonly', archived);
+            if (archived) signatureDrop.removeAttribute('for');
+            else signatureDrop.setAttribute('for', 'reviewSignatureFile');
+        }
+        if (signatureInput) signatureInput.disabled = archived;
+        if (clearSignatureBtn) {
+            clearSignatureBtn.classList.toggle('hidden', archived || !signed);
+        }
+    };
+
+    const renderSignaturePreview = (reviewerSignature) => {
+        if (reviewerSignature?.dataUrl) {
+            signaturePreviewNode.innerHTML = `
+                <img src="${reviewerSignature.dataUrl}" alt="审核人员电子签名">
+            `;
+            if (!isArchived()) clearSignatureBtn?.classList.remove('hidden');
+            setSignatureHint(isArchived() ? '已归档' : '');
+        } else {
+            signaturePreviewNode.innerHTML =
+                '<span class="review-signature-drop__placeholder">上传审核签名</span>';
+            clearSignatureBtn?.classList.add('hidden');
+            setSignatureHint('');
+        }
+        syncArchiveUi();
+    };
+
+    const statusLabel = (status) => {
+        const map = {
+            assigned_reviewer: '待审核',
+            reviewed: '已归档',
+            doctor_done: '医生已完成',
+            rejected_to_doctor: '已退回',
+            submitted: '已送检',
+        };
+        return map[status] || status || 'unknown';
+    };
+
+    const renderSummary = (data) => {
+        const signatures = data.signatures || {};
+        const lines = [
+            ['病例编号', data.case_id],
+            ['患者姓名', data.patient_name || '未填写'],
+            ['病理号', data.pathology_no || '未填写'],
+            ['探针名称', formatProbeText(data)],
+            ['送检账号', data.submitter_username || data.submit_doctor || '未填写'],
+            ['分配医生', data.assigned_doctor_username || '未填写'],
+            ['审核人员', data.assigned_reviewer_username || '未分配'],
+            ['当前状态', statusLabel(data.status)],
+            ['归档 PDF', data.status === 'reviewed' ? '服务器已保存' : (data.workflow_pdf_path ? '待确认归档' : '尚未生成')],
+        ];
+        summaryNode.innerHTML = lines
+            .map(
+                ([label, value]) => `
+                <div class="review-summary__item">
+                    <span class="review-summary__label">${escapeHtml(label)}</span>
+                    <span class="review-summary__value">${escapeHtml(value)}</span>
+                </div>
+            `
+            )
+            .join('');
+
+        renderSignaturePreview(signatures.reviewer);
+    };
+
+    const refreshPreview = () => {
+        if (!caseData) return;
+        pdfFrame.src = `/api/qptiff_workflow/cases/${encodeURIComponent(
+            caseId
+        )}/report.pdf?ts=${Date.now()}#toolbar=0&navpanes=0&view=FitH`;
+    };
+
+    const loadCase = async () => {
+        stateNode.textContent = '正在加载病例信息...';
+        stateNode.className = 'recognize-status loading';
+        try {
+            caseData = await apiFetch(
+                `/api/qptiff_workflow/cases/${encodeURIComponent(caseId)}`
+            );
+            renderSummary(caseData);
+            syncArchiveUi();
+            stateNode.textContent = isArchived()
+                ? `病例 #${caseData.case_id} 已归档。`
+                : `病例 #${caseData.case_id} 已加载。`;
+            stateNode.className = 'recognize-status success';
+            refreshPreview();
+        } catch (error) {
+            stateNode.textContent = error.message || '病例加载失败';
+            stateNode.className = 'recognize-status warning';
+        }
+    };
+
+    view.querySelector('[data-back-review]').addEventListener('click', () => {
+        setRoute('reviewer');
+        render();
+    });
+    view.querySelector('[data-refresh-review]').addEventListener('click', refreshPreview);
+    view.querySelector('[data-download-review]').addEventListener('click', () => {
+        window.open(
+            `/api/qptiff_workflow/cases/${encodeURIComponent(caseId)}/report.pdf?download=1`,
+            '_blank'
+        );
+    });
+    rejectBtn?.addEventListener('click', async () => {
+        if (isArchived()) {
+            alert('已归档病例不可退回。');
+            return;
+        }
+        const reason = prompt('请输入退回给医生的修改原因（必填）：');
+        if (reason === null) return;
+        const trimmed = (reason || '').trim();
+        if (!trimmed) {
+            alert('退回原因不能为空！');
+            return;
+        }
+        try {
+            await apiFetch(
+                `/api/qptiff_workflow/cases/${encodeURIComponent(caseId)}/reject_to_doctor`,
+                {
+                    method: 'POST',
+                    body: JSON.stringify({ reject_reason: trimmed }),
+                }
+            );
+            alert('已成功将病例退回给医生修改！');
+            setRoute('reviewer');
+            render();
+        } catch (err) {
+            alert(err.message || '退回操作失败');
+        }
+    });
+
+    archiveBtn?.addEventListener('click', async () => {
+        if (isArchived()) {
+            alert('该病例已归档。');
+            return;
+        }
+        if (!hasReviewerSignature()) {
+            alert('请先上传审核签名，再确认归档。');
+            return;
+        }
+        if (!confirm('确认将该病例归档？归档后将不可再修改签名或退回。')) {
+            return;
+        }
+        archiveBtn.disabled = true;
+        setSignatureHint('正在归档...', 'loading');
+        try {
+            await apiFetch(
+                `/api/qptiff_workflow/cases/${encodeURIComponent(caseId)}/archive`,
+                { method: 'POST', body: JSON.stringify({}) }
+            );
+            setSignatureHint('已归档', 'success');
+            await loadCase();
+        } catch (error) {
+            setSignatureHint(error.message || '归档失败', 'warning');
+            archiveBtn.disabled = false;
+        }
+    });
+
+    signatureInput?.addEventListener('change', async () => {
+        const file = signatureInput.files?.[0];
+        if (!file) return;
+        if (isArchived()) {
+            setSignatureHint('已归档病例不可再修改签名', 'warning');
+            signatureInput.value = '';
+            return;
+        }
+        setSignatureHint('正在保存签名...', 'loading');
+        try {
+            const dataUrl = await fileToDataUrl(file);
+            signaturePreviewNode.innerHTML = `<img src="${dataUrl}" alt="审核人员电子签名">`;
+            await apiFetch('/api/qptiff_workflow/workflow_state/signature', {
+                method: 'POST',
+                body: JSON.stringify({
+                    case_id: Number(caseId),
+                    signature: {
+                        fileName: file.name,
+                        dataUrl,
+                    },
+                }),
+            });
+            signatureInput.value = '';
+            setSignatureHint('');
+            await loadCase();
+        } catch (error) {
+            setSignatureHint(error.message || '保存失败', 'warning');
+        }
+    });
+
+    clearSignatureBtn?.addEventListener('click', async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isArchived()) {
+            setSignatureHint('已归档病例不可清空签名', 'warning');
+            return;
+        }
+        setSignatureHint('正在清空...', 'loading');
+        try {
+            await apiFetch('/api/qptiff_workflow/workflow_state/signature', {
+                method: 'POST',
+                body: JSON.stringify({
+                    case_id: Number(caseId),
+                    clear: true,
+                }),
+            });
+            if (signatureInput) signatureInput.value = '';
+            renderSignaturePreview(null);
+            refreshPreview();
+            await loadCase();
+        } catch (error) {
+            setSignatureHint(error.message || '清空失败', 'warning');
+        }
+    });
+
+    await loadCase();
+}
+
+async function renderCaseListWorkspace(roleCode, title, buttonText, assignField, options = {}) {
+    const role = roles[roleCode];
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(role)}
+            <div class="task-card">
+                <div class="section-title">
+                    <div><h3>${title}</h3></div>
+                    <button type="button" data-refresh-cases>刷新</button>
+                </div>
+                <div id="caseList" class="await-list">正在加载...</div>
+            </div>
+        </section>
+    `;
+    view.querySelector('[data-refresh-cases]').addEventListener('click', loadCaseList);
+    await loadCaseList();
+
+    async function loadCaseList() {
+        const list = document.getElementById('caseList');
+        try {
+            const cases = await apiFetch('/api/qptiff_workflow/cases');
+            if (!cases.length) {
+                list.innerHTML = '<div class="empty-state">暂无分配给你的病例。</div>';
+                return;
+            }
+            list.innerHTML = cases.map((item) => {
+                const isReviewed = item.status === 'reviewed';
+                const targetUrl = roleCode === 'reviewer'
+                    ? `#/review/${item.case_id}`
+                    : `/qptiff_workflow/viewer/?case_id=${item.case_id}&md5=${encodeURIComponent(item.qptiff_md5 || '')}`;
+                const isRejected = item.status === 'rejected_to_doctor';
+                const openLabel = roleCode === 'reviewer'
+                    ? (isReviewed ? '查看归档' : buttonText)
+                    : buttonText;
+                const statusBadge = isRejected
+                    ? `<span class="reject-badge">已退回修改</span>`
+                    : isReviewed
+                        ? `<span class="archive-badge">已归档</span>`
+                        : item.status === 'assigned_reviewer'
+                            ? `<span class="pending-badge">待审核</span>`
+                            : `<span class="badge">${escapeHtml(item.status)}</span>`;
+                const probeText = formatProbeText(item);
+                const canEditProbe = roleCode !== 'reviewer';
+                return `
+                    <div class="await-row${isRejected ? ' is-rejected' : ''}${isReviewed ? ' is-archived' : ''}">
+                        <div>
+                            <strong>#${item.case_id} ${escapeHtml(item.patient_name || item.pathology_no || item.qptiff_name)} ${statusBadge}</strong>
+                            <p class="muted">病理号：${escapeHtml(item.pathology_no || '未填写')} · 送检账号：${escapeHtml(item.submitter_username || item.submit_doctor || '未填写')}</p>
+                            <div class="probe-row" data-probe-row="${item.case_id}">
+                                <div class="probe-row__main">
+                                    <span class="probe-row__label">探针名称：</span>
+                                    <span class="probe-row__value">${escapeHtml(probeText)}</span>
+                                </div>
+                                ${canEditProbe ? `<button type="button" class="probe-row__edit" data-edit-probe="${item.case_id}">修改探针</button>` : ''}
+                                ${canEditProbe ? `
+                                    <div class="probe-row__editor hidden" data-probe-editor="${item.case_id}">
+                                        <select class="probe-row__select" data-probe-case="${item.case_id}">
+                                            ${renderProbeOptions(item.probe_name || '')}
+                                        </select>
+                                        <button type="button" class="probe-row__save" data-save-probe="${item.case_id}">保存</button>
+                                        <button type="button" class="probe-row__cancel" data-cancel-probe="${item.case_id}">取消</button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                            ${isRejected ? `<p class="reject-reason">退回原因：${escapeHtml(item.reject_reason || '需要医生修正标注')}</p>` : ''}
+                            <p class="muted">分配医生：${escapeHtml(item.assigned_doctor_username || '未指派')} ${item.assigned_reviewer_username ? `· 审核人员：${escapeHtml(item.assigned_reviewer_username)}` : ''}</p>
+                            <p class="muted case-time">送检：${formatChinaTime(item.created_at) || '—'} · 更新：${formatChinaTime(item.updated_at) || '—'}</p>
+                        </div>
+                        <div class="actions">
+                            <button class="primary" type="button" data-open-viewer="${targetUrl}">${openLabel}</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            list.querySelectorAll('[data-open-viewer]').forEach((button) => {
+                button.addEventListener('click', () => {
+                    const target = button.dataset.openViewer || '';
+                    if (target.startsWith('#/')) {
+                        setRoute(target.replace(/^#\/?/, ''));
+                        render();
+                        return;
+                    }
+                    window.location.assign(target);
+                });
+            });
+            list.querySelectorAll('[data-edit-probe]').forEach((button) => {
+                button.addEventListener('click', () => {
+                    const caseId = button.dataset.editProbe;
+                    const editor = list.querySelector(`[data-probe-editor="${caseId}"]`);
+                    if (!editor) return;
+                    editor.classList.remove('hidden');
+                    button.classList.add('hidden');
+                });
+            });
+            list.querySelectorAll('[data-cancel-probe]').forEach((button) => {
+                button.addEventListener('click', () => {
+                    const caseId = button.dataset.cancelProbe;
+                    const editor = list.querySelector(`[data-probe-editor="${caseId}"]`);
+                    const editButton = list.querySelector(`[data-edit-probe="${caseId}"]`);
+                    if (editor) editor.classList.add('hidden');
+                    if (editButton) editButton.classList.remove('hidden');
+                });
+            });
+            list.querySelectorAll('[data-save-probe]').forEach((button) => {
+                button.addEventListener('click', async () => {
+                    const caseId = button.dataset.saveProbe;
+                    const select = list.querySelector(`[data-probe-case="${caseId}"]`);
+                    const probeName = select?.value || '';
+                    if (!probeName) {
+                        alert('请选择探针名称');
+                        return;
+                    }
+                    const originalText = button.textContent;
+                    button.disabled = true;
+                    button.textContent = '保存中...';
+                    try {
+                        await apiFetch(`/api/qptiff_workflow/cases/${encodeURIComponent(caseId)}/probe`, {
+                            method: 'PATCH',
+                            body: JSON.stringify(getProbePayloadByName(probeName)),
+                        });
+                        await loadCaseList();
+                    } catch (error) {
+                        alert(error.message || '探针名称保存失败');
+                        button.disabled = false;
+                        button.textContent = originalText;
+                    }
+                });
+            });
+        } catch (error) {
+            list.innerHTML = `<div class="recognize-status warning">${error.message}</div>`;
+        }
+    }
+}
+
+async function renderAdmin(role) {
+    if (!ensureLogin()) return;
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(role)}
+            <div class="task-card">
+                <div class="section-title">
+                    <div><h3>注册审核</h3></div>
+                    <button type="button" data-refresh-awaits>刷新</button>
+                </div>
+                <div id="awaitList" class="await-list">正在加载...</div>
+            </div>
+        </section>
+    `;
+    view.querySelector('[data-refresh-awaits]').addEventListener('click', loadAwaitList);
+    await loadAwaitList();
+}
+
+async function loadAwaitList() {
+    const list = document.getElementById('awaitList');
+    try {
+        const rows = await apiFetch('/api/qptiff_workflow/awaits');
+        if (!rows.length) {
+            list.innerHTML = '<div class="empty-state">暂无待审核注册申请。</div>';
+            return;
+        }
+        list.innerHTML = rows.map((row) => `
+            <div class="await-row">
+                <div>
+                    <strong>${row.username}</strong>
+                    <p class="muted">申请角色：${row.role_label}</p>
+                </div>
+                <div class="actions">
+                    <button class="primary" type="button" data-approve="${row.await_id}">通过</button>
+                    <button type="button" data-reject="${row.await_id}">拒绝</button>
+                </div>
+            </div>
+        `).join('');
+        list.querySelectorAll('[data-approve]').forEach((button) => {
+            button.addEventListener('click', () => reviewAwait(button.dataset.approve, true));
+        });
+        list.querySelectorAll('[data-reject]').forEach((button) => {
+            button.addEventListener('click', () => reviewAwait(button.dataset.reject, false));
+        });
+    } catch (error) {
+        list.innerHTML = `<div class="recognize-status warning">${error.message}</div>`;
+    }
+}
+
+async function reviewAwait(id, approved) {
+    const action = approved ? 'approve' : 'reject';
+    await apiFetch(`/api/qptiff_workflow/${action}/${id}`, { method: 'POST', body: '{}' });
+    await loadAwaitList();
+}
+
+function renderWorkspaceHeader(role) {
+    updateAccountBar();
+    return `
+        <div class="workspace-head">
+            <div>
+                <h2>${role.label}工作台</h2>
+            </div>
+        </div>
+    `;
+}
+
+function renderTasks(role) {
+    return `
+        <div class="task-grid">
+            ${role.tasks.map(([title, desc]) => `
+                <div class="task-card">
+                    <h3>${title}</h3>
+                    <p class="muted">${desc}</p>
+                </div>
+            `).join('')}
+        </div>
+    `;
+}
+
+function bindRouteActions() {
+    view.querySelectorAll('[data-route]').forEach((button) => {
+        button.addEventListener('click', () => setRoute(button.dataset.route));
+    });
+}
+
+function bindSubmitterActions() {
+    const pdfInput = document.getElementById('medicalPdf');
+    const status = document.getElementById('recognizeStatus');
+    const selectedPdfName = document.getElementById('selectedPdfName');
+    const pickerButton = view.querySelector('[data-pdf-picker]');
+    const recognizeButton = view.querySelector('[data-recognize-pdf]');
+    const submitButton = view.querySelector('[data-submit-case]');
+    const qptiffProgress = document.getElementById('qptiffProgress');
+    const qptiffProgressBar = document.getElementById('qptiffProgressBar');
+    const qptiffProgressPercent = document.getElementById('qptiffProgressPercent');
+    const qptiffProgressStage = document.getElementById('qptiffProgressStage');
+    const submitProgress = document.getElementById('submitProgress');
+    const submitProgressBar = document.getElementById('submitProgressBar');
+    const submitProgressPercent = document.getElementById('submitProgressPercent');
+    const submitProgressStage = document.getElementById('submitProgressStage');
+    bindQptiffDropzone();
+    bindNamedFileInput('qptiffFile', 'qptiffFileName');
+    bindNamedFileInput('signatureFile', 'signatureFileName');
+    loadAssignedDoctorOptions();
+    document.getElementById('signatureFile').addEventListener('change', async (event) => {
+        const file = event.target.files?.[0];
+        if (!file) {
+            const signatures = loadWorkflowSignatures();
+            delete signatures.submitter;
+            localStorage.setItem(signatureStorageKey, JSON.stringify(signatures));
+            return;
+        }
+        try {
+            await saveWorkflowSignature('submitter', file);
+        } catch (error) {
+            console.warn('保存送检人员签名失败:', error);
+        }
+    });
+
+    const setProgress = (root, bar, percentNode, stageNode, percent, stage, hidden = false) => {
+        if (!root) return;
+        root.classList.toggle('hidden', hidden);
+        if (bar) bar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+        if (percentNode) percentNode.textContent = `${Math.round(Math.max(0, Math.min(100, percent)))}%`;
+        if (stageNode) stageNode.textContent = stage;
+    };
+
+    bindSampleQptiffPicker({
+        status,
+        setProgress: (percent, stage, hidden = false) => {
+            setProgress(
+                qptiffProgress,
+                qptiffProgressBar,
+                qptiffProgressPercent,
+                qptiffProgressStage,
+                percent,
+                stage,
+                hidden
+            );
+        },
+    });
+    bindSamplePdfPicker({
+        pdfInput,
+        status,
+        selectedPdfName,
+        pickerButton,
+        recognizeButton,
+    });
+
+    document.getElementById('qptiffFile').addEventListener('change', async (event) => {
+        const file = event.target.files?.[0];
+        qptiffUploadResult = null;
+        if (qptiffUploadController) {
+            qptiffUploadController.abort();
+            qptiffUploadController = null;
+        }
+        if (!file) {
+            setProgress(qptiffProgress, qptiffProgressBar, qptiffProgressPercent, qptiffProgressStage, 0, '等待选择文件', true);
+            return;
+        }
+        if (!file.name.toLowerCase().endsWith('.qptiff')) {
+            status.textContent = '仅支持 .qptiff 文件。';
+            status.className = 'recognize-status warning';
+            event.target.value = '';
+            setProgress(qptiffProgress, qptiffProgressBar, qptiffProgressPercent, qptiffProgressStage, 0, '等待选择文件', true);
+            return;
+        }
+
+        submitButton.disabled = true;
+        status.textContent = `正在上传 qptiff：${file.name}`;
+        status.className = 'recognize-status loading';
+        try {
+            const uploadTask = uploadQptiffFile(file, (percent, stage) => {
+                setProgress(qptiffProgress, qptiffProgressBar, qptiffProgressPercent, qptiffProgressStage, percent, stage, false);
+            });
+            qptiffUploadController = uploadTask;
+            await uploadTask.promise;
+            qptiffUploadResult = uploadTask.result;
+            setProgress(qptiffProgress, qptiffProgressBar, qptiffProgressPercent, qptiffProgressStage, 100, '上传完成', false);
+            status.textContent = 'qptiff 文件已上传完成，可以提交送检。';
+            status.className = 'recognize-status success';
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+            status.textContent = `qptiff 上传失败：${error.message || '未知错误'}`;
+            status.className = 'recognize-status warning';
+            setProgress(qptiffProgress, qptiffProgressBar, qptiffProgressPercent, qptiffProgressStage, 0, '上传失败', false);
+        } finally {
+            if (qptiffUploadController?.file === file) {
+                qptiffUploadController = null;
+            }
+            submitButton.disabled = false;
+        }
+    });
+
+    pdfInput.addEventListener('change', () => {
+        const file = pdfInput.files?.[0];
+        if (!file) {
+            selectedPdfName.textContent = '尚未选择 PDF 文件';
+            selectedPdfName.className = 'selected-file';
+            pickerButton.classList.remove('hidden');
+            recognizeButton.classList.add('hidden');
+            status.textContent = '';
+            status.className = 'recognize-status hidden';
+            return;
+        }
+        selectedPdfName.textContent = `已选择：${file.name}`;
+        selectedPdfName.className = 'selected-file ready';
+        pickerButton.classList.add('hidden');
+        recognizeButton.classList.remove('hidden');
+        status.textContent = 'PDF 已选择，请点击“识别并填入”。';
+        status.className = 'recognize-status loading';
+    });
+
+    recognizeButton.addEventListener('click', async () => {
+        const file = pdfInput.files?.[0];
+        if (!file) {
+            status.textContent = '请先选择病历 PDF。';
+            status.className = 'recognize-status warning';
+            return;
+        }
+        status.textContent = `正在识别：${file.name}`;
+        status.className = 'recognize-status loading';
+        try {
+            const fields = await recognizePdf(file);
+            fillCaseFields(fields);
+            status.textContent = '';
+            status.className = 'recognize-status hidden';
+        } catch (error) {
+            const fallback = inferFieldsFromFileName(file.name);
+            fillCaseFields(fallback);
+            status.textContent = `${error.message}。已尝试从文件名提取样本编号，其余字段请手动填写。`;
+            status.className = 'recognize-status warning';
+        }
+    });
+    view.querySelector('[data-clear-form]').addEventListener('click', () => {
+        fillCaseFields({});
+        status.textContent = '表单已清空，可重新上传 PDF 或手动填写。';
+        status.className = 'recognize-status';
+    });
+    submitButton.addEventListener('click', async () => {
+        const signatureFile = document.getElementById('signatureFile').files?.[0];
+        const medicalPdfFile = pdfInput.files?.[0];
+        if (!qptiffUploadResult?.md5) {
+            status.textContent = '请先选择或使用示例 qptiff 文件，并等待就绪。';
+            status.className = 'recognize-status warning';
+            return;
+        }
+        if (!signatureFile) {
+            status.textContent = '请先上传电子签名。';
+            status.className = 'recognize-status warning';
+            return;
+        }
+        const submitterSignature = getWorkflowSignature('submitter');
+        if (!submitterSignature?.dataUrl) {
+            status.textContent = '请先上传送检人员电子签名。';
+            status.className = 'recognize-status warning';
+            return;
+        }
+
+        const originalText = submitButton.textContent;
+        submitButton.disabled = true;
+        submitButton.textContent = '提交中...';
+        status.textContent = '正在提交送检任务。';
+        status.className = 'recognize-status loading';
+
+        try {
+            const caseFields = {
+                pathologyNo: document.getElementById('pathologyNo').value.trim(),
+                patientName: document.getElementById('patientName').value.trim(),
+                gender: document.getElementById('gender').value.trim(),
+                age: document.getElementById('age').value.trim(),
+                outpatientNo: document.getElementById('outpatientNo').value.trim(),
+                bedNo: document.getElementById('bedNo').value.trim(),
+                sampleId: document.getElementById('sampleId').value.trim(),
+                assignedDoctorUsername: document.getElementById('assignedDoctorUsername')?.value.trim(),
+                ...getProbePayloadByName(document.getElementById('probeName')?.value.trim()),
+            };
+            if (!caseFields.probeName) {
+                throw new Error('请选择探针名称');
+            }
+            const result = await apiFetch('/api/qptiff_workflow/cases', {
+                method: 'POST',
+                body: JSON.stringify({
+                    ...caseFields,
+                    medicalPdfName: medicalPdfFile?.name || '',
+                    medical_pdf_fields: caseFields,
+                    qptiff: qptiffUploadResult,
+                    signatures: {
+                        submitter: submitterSignature,
+                    },
+                }),
+            });
+            setProgress(submitProgress, submitProgressBar, submitProgressPercent, submitProgressStage, 100, '任务已提交', false);
+            status.textContent = `已提交送检，任务编号：#${result.case?.case_id || 'N/A'}。医生工作台将可接收该任务。`;
+            status.className = 'recognize-status success';
+        } catch (error) {
+            status.textContent = error.message || '提交失败，请稍后重试。';
+            status.className = 'recognize-status warning';
+            setProgress(submitProgress, submitProgressBar, submitProgressPercent, submitProgressStage, 0, '提交失败', false);
+        } finally {
+            submitButton.disabled = false;
+            submitButton.textContent = originalText;
+        }
+    });
+}
+
+async function loadAssignedDoctorOptions() {
+    const select = document.getElementById('assignedDoctorUsername');
+    if (!select) return;
+    try {
+        const users = await apiFetch('/api/qptiff_workflow/users?role=doctor');
+        if (!users.length) {
+            select.innerHTML = '<option value="">暂无可分配医生</option>';
+            return;
+        }
+        select.innerHTML = ['<option value="">请选择医生账号</option>']
+            .concat(users.map((user) => `<option value="${escapeHtml(user.username)}">${escapeHtml(user.username)}</option>`))
+            .join('');
+    } catch (error) {
+        select.innerHTML = '<option value="">医生列表加载失败</option>';
+    }
+}
+
+function bindQptiffDropzone() {
+    const dropzone = view.querySelector('[data-qptiff-dropzone]');
+    const input = document.getElementById('qptiffFile');
+    dropzone.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        dropzone.classList.add('dragging');
+    });
+    dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('dragging');
+    });
+    dropzone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        dropzone.classList.remove('dragging');
+        const file = Array.from(event.dataTransfer.files || []).find((item) => {
+            return item.name.toLowerCase().endsWith('.qptiff');
+        });
+        if (!file) return;
+        const files = new DataTransfer();
+        files.items.add(file);
+        input.files = files.files;
+        input.dispatchEvent(new Event('change'));
+    });
+}
+
+function bindSampleQptiffPicker({ status, setProgress }) {
+    const openBtn = view.querySelector('[data-use-sample-qptiff]');
+    const dialog = document.getElementById('sampleFileDialog');
+    const list = document.getElementById('sampleFileList');
+    const closeBtn = view.querySelector('[data-close-sample-dialog]');
+    const nameNode = document.getElementById('qptiffFileName');
+    const fileInput = document.getElementById('qptiffFile');
+    if (!openBtn || !dialog || !list) return;
+
+    const closeDialog = () => {
+        dialog.classList.add('hidden');
+        dialog.hidden = true;
+    };
+
+    const applySampleFile = (md5) => {
+        const short = String(md5).slice(0, 8);
+        const name = `示例文件_${short}.qptiff`;
+        qptiffUploadResult = {
+            md5,
+            name,
+            size: 0,
+            uploaded: true,
+            fromSample: true,
+        };
+        if (fileInput) fileInput.value = '';
+        if (nameNode) {
+            nameNode.textContent = `已选用示例：${name}`;
+            nameNode.classList.add('ready');
+        }
+        setProgress?.(100, '示例文件已就绪', false);
+        if (status) {
+            status.textContent = '已使用示例 qptiff 文件，可继续填写并提交送检。';
+            status.className = 'recognize-status success';
+        }
+        closeDialog();
+    };
+
+    const loadSampleFiles = async () => {
+        list.innerHTML = '<div class="sample-file-empty">正在加载示例文件...</div>';
+        try {
+            const response = await fetch('/web/upload/files', { credentials: 'same-origin' });
+            const text = await response.text();
+            const data = text ? JSON.parse(text) : [];
+            if (!response.ok) {
+                throw new Error(data?.error || data?.message || '加载失败');
+            }
+            const files = Array.isArray(data) ? data : [];
+            if (!files.length) {
+                list.innerHTML = '<div class="sample-file-empty">暂无可用示例文件。请先在查看器上传切片，或由管理员准备示例。</div>';
+                return;
+            }
+            list.innerHTML = files.map((md5, index) => `
+                <button type="button" class="sample-file-item" data-sample-md5="${escapeHtml(md5)}">
+                    <span class="sample-file-item__preview">
+                        <img src="/web/thumbnails/${encodeURIComponent(md5)}?v=full-overview-20261014" alt="" loading="lazy">
+                        <span class="sample-file-item__fallback">暂无预览</span>
+                    </span>
+                    <strong>示例切片 ${index + 1}</strong>
+                    <span class="sample-file-item__hash">${escapeHtml(String(md5).slice(0, 8))}…</span>
+                </button>
+            `).join('');
+            list.querySelectorAll('[data-sample-md5]').forEach((button) => {
+                const img = button.querySelector('img');
+                if (img) {
+                    img.addEventListener('error', () => {
+                        button.classList.add('is-broken');
+                    });
+                    img.addEventListener('load', () => {
+                        button.classList.add('is-ready');
+                    });
+                }
+                button.addEventListener('click', () => applySampleFile(button.dataset.sampleMd5));
+            });
+        } catch (error) {
+            list.innerHTML = `<div class="sample-file-empty">加载失败：${escapeHtml(error.message || '未知错误')}</div>`;
+        }
+    };
+
+    openBtn.addEventListener('click', async () => {
+        document.body.appendChild(dialog);
+        dialog.hidden = false;
+        dialog.classList.remove('hidden');
+        await loadSampleFiles();
+    });
+    closeBtn?.addEventListener('click', closeDialog);
+    dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) closeDialog();
+    });
+}
+
+const SAMPLE_MEDICAL_PDFS = [
+    {
+        id: 'clinical_report_1',
+        label: '临床病理诊断报告书（示例 1）',
+        url: '/qptiff_workflow/samples/medical_pdf/clinical_report_1.pdf',
+        fileName: '临床病理诊断报告书.pdf',
+    },
+    {
+        id: 'clinical_report_2',
+        label: '临床病理诊断报告书（示例 2）',
+        url: '/qptiff_workflow/samples/medical_pdf/clinical_report_2.pdf',
+        fileName: '临床病理诊断报告书1.pdf',
+    },
+];
+
+function bindSamplePdfPicker({ pdfInput, status, selectedPdfName, pickerButton, recognizeButton }) {
+    const openBtn = view.querySelector('[data-use-sample-pdf]');
+    const dialog = document.getElementById('samplePdfDialog');
+    const list = document.getElementById('samplePdfList');
+    const closeBtn = view.querySelector('[data-close-sample-pdf-dialog]');
+    if (!openBtn || !dialog || !list || !pdfInput) return;
+
+    const closeDialog = () => {
+        dialog.classList.add('hidden');
+        dialog.hidden = true;
+    };
+
+    list.innerHTML = SAMPLE_MEDICAL_PDFS.map((item) => `
+        <button type="button" class="sample-pdf-item" data-sample-pdf="${escapeHtml(item.id)}">
+            <strong>${escapeHtml(item.label)}</strong>
+            <span>${escapeHtml(item.fileName)}</span>
+        </button>
+    `).join('');
+
+    const applySamplePdf = async (sample) => {
+        try {
+            if (status) {
+                status.hidden = false;
+                status.textContent = `正在加载示例病历：${sample.fileName}`;
+                status.className = 'recognize-status loading';
+            }
+            const response = await fetch(sample.url, { credentials: 'same-origin' });
+            if (!response.ok) {
+                throw new Error(`示例文件不可用（${response.status}）`);
+            }
+            const blob = await response.blob();
+            const file = new File([blob], sample.fileName, { type: 'application/pdf' });
+            const transfer = new DataTransfer();
+            transfer.items.add(file);
+            pdfInput.files = transfer.files;
+            pdfInput.dispatchEvent(new Event('change', { bubbles: true }));
+            closeDialog();
+            if (status) {
+                status.textContent = `已选用示例病历：${sample.fileName}，可点击「识别并填入」。`;
+                status.className = 'recognize-status success';
+            }
+        } catch (error) {
+            if (status) {
+                status.hidden = false;
+                status.textContent = `加载示例病历失败：${error.message || '未知错误'}`;
+                status.className = 'recognize-status warning';
+            }
+        }
+    };
+
+    openBtn.addEventListener('click', () => {
+        document.body.appendChild(dialog);
+        dialog.hidden = false;
+        dialog.classList.remove('hidden');
+    });
+    closeBtn?.addEventListener('click', closeDialog);
+    dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) closeDialog();
+    });
+    list.querySelectorAll('[data-sample-pdf]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const sample = SAMPLE_MEDICAL_PDFS.find((item) => item.id === button.dataset.samplePdf);
+            if (sample) applySamplePdf(sample);
+        });
+    });
+}
+
+function bindNamedFileInput(inputId, labelId) {
+    const input = document.getElementById(inputId);
+    const label = document.getElementById(labelId);
+    input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        label.textContent = file ? file.name : '尚未选择文件';
+        label.classList.toggle('ready', Boolean(file));
+    });
+}
+
+const signatureStorageKey = 'qptiff.workflow.signatures';
+
+function loadWorkflowSignatures() {
+    try {
+        const raw = localStorage.getItem(signatureStorageKey);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (error) {
+        return {};
+    }
+}
+
+function getWorkflowSignature(role) {
+    return loadWorkflowSignatures()[role] || null;
+}
+
+function saveWorkflowSignature(role, file) {
+    if (!file) return Promise.resolve();
+    return fileToDataUrl(file).then((dataUrl) => {
+        const signatures = loadWorkflowSignatures();
+        signatures[role] = {
+            fileName: file.name,
+            dataUrl,
+            updatedAt: Date.now(),
+        };
+        localStorage.setItem(signatureStorageKey, JSON.stringify(signatures));
+    });
+}
+
+function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+        reader.readAsDataURL(file);
+    });
+}
+
+function uploadQptiffFile(file, onProgress) {
+    const task = {
+        file,
+        result: null,
+        xhr: null,
+        aborted: false,
+        abort() {
+            this.aborted = true;
+            if (this.xhr) this.xhr.abort();
+        },
+    };
+    task.promise = uploadQptiffFileInternal(task, file, onProgress);
+    return task;
+}
+
+async function uploadQptiffFileInternal(task, file, onProgress) {
+    const emit = (percent, stage) => onProgress?.(percent, stage);
+    emit(0, '正在计算文件...');
+    const md5 = await calcFileMd5(file);
+    if (task.aborted) throw new DOMException('上传已取消', 'AbortError');
+
+    const chunks = createFileChunks(file);
+    emit(2, '正在检查已上传分片...');
+    const verify = await postJson('/web/upload/verify', {
+        name: file.name,
+        size: file.size,
+        md5,
+    });
+
+    if (verify.uploaded) {
+        task.result = { ...verify, name: file.name, size: file.size, md5 };
+        emit(100, '秒传成功');
+        return task.result;
+    }
+
+    const existed = new Set((verify.existChunks || []).map((item) => Number(item)));
+    const uploadedBytes = new Map();
+    let completedBytes = chunks
+        .filter((chunk) => existed.has(chunk.index))
+        .reduce((total, chunk) => total + chunk.size, 0);
+
+    if (completedBytes >= file.size && chunks.length > 0) {
+        task.result = await mergeUploadedChunks(file, md5);
+        emit(100, '上传完成');
+        return task.result;
+    }
+
+    for (const chunk of chunks) {
+        if (task.aborted) throw new DOMException('上传已取消', 'AbortError');
+        if (existed.has(chunk.index)) continue;
+        await uploadChunk(task, file, md5, chunk, (loaded) => {
+            uploadedBytes.set(chunk.index, Math.min(loaded, chunk.size));
+            const activeBytes = Array.from(uploadedBytes.values()).reduce((total, value) => total + value, 0);
+            const percent = Math.max(3, Math.min(98, Math.round(((completedBytes + activeBytes) / file.size) * 100)));
+            emit(percent, `正在上传分片 ${chunk.index + 1}/${chunks.length}`);
+        });
+        completedBytes += chunk.size;
+        uploadedBytes.delete(chunk.index);
+    }
+
+    emit(99, '正在校验传输文件...');
+    task.result = await mergeUploadedChunks(file, md5);
+    emit(100, '上传完成');
+    return task.result;
+}
+
+function createFileChunks(file) {
+    const chunks = [];
+    let start = 0;
+    let index = 0;
+    while (start < file.size) {
+        const end = Math.min(start + QPTIFF_CHUNK_SIZE, file.size);
+        chunks.push({
+            index,
+            start,
+            end,
+            size: end - start,
+            blob: file.slice(start, end),
+        });
+        start = end;
+        index += 1;
+    }
+    return chunks;
+}
+
+function calcFileMd5(file) {
+    return new Promise((resolve, reject) => {
+        const worker = new Worker('/qptiff_workflow/viewer/hash.worker.js');
+        worker.postMessage({ file, chunkSize: QPTIFF_CHUNK_SIZE });
+        worker.onmessage = ({ data }) => {
+            worker.terminate();
+            if (data?.error) reject(new Error(data.error));
+            else resolve(data);
+        };
+        worker.onerror = (error) => {
+            worker.terminate();
+            reject(error instanceof Error ? error : new Error('MD5 计算失败'));
+        };
+    });
+}
+
+async function postJson(url, body) {
+    const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!response.ok) {
+        throw new Error(data.error || data.message || '请求失败');
+    }
+    return data;
+}
+
+function uploadChunk(task, file, md5, chunk, onChunkProgress) {
+    return new Promise((resolve, reject) => {
+        const formData = new FormData();
+        formData.append('file', chunk.blob);
+        formData.append('index', chunk.index);
+        formData.append('md5', md5);
+        formData.append('name', file.name);
+
+        const xhr = new XMLHttpRequest();
+        task.xhr = xhr;
+        xhr.open('POST', '/web/upload/chunk');
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) onChunkProgress(event.loaded);
+        };
+        xhr.onload = () => {
+            task.xhr = null;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve();
+                return;
+            }
+            reject(new Error(`分片上传失败：${xhr.status}`));
+        };
+        xhr.onerror = () => {
+            task.xhr = null;
+            reject(new Error('分片上传网络错误'));
+        };
+        xhr.onabort = () => {
+            task.xhr = null;
+            reject(new DOMException('上传已取消', 'AbortError'));
+        };
+        xhr.send(formData);
+    });
+}
+
+async function mergeUploadedChunks(file, md5) {
+    const result = await postJson('/web/upload/merge', {
+        name: file.name,
+        md5,
+        size: file.size,
+    });
+    return { ...result, name: file.name, size: file.size, md5 };
+}
+
+async function recognizePdf(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    const result = await apiFetch('/api/qptiff_workflow/recognize_pdf', {
+        method: 'POST',
+        body: formData,
+    });
+    return result.fields || result;
+}
+
+function fillCaseFields(fields) {
+    const fieldMap = {
+        pathologyNo: 'pathologyNo',
+        patientName: 'patientName',
+        sampleId: 'sampleId',
+        gender: 'gender',
+        age: 'age',
+        outpatientNo: 'outpatientNo',
+        bedNo: 'bedNo',
+    };
+    Object.entries(fieldMap).forEach(([key, elementId]) => {
+        const element = document.getElementById(elementId);
+        if (element) {
+            element.value = fields[key] || '';
+        }
+    });
+}
+
+function inferFieldsFromFileName(fileName) {
+    const sampleMatch = fileName.match(/[A-Za-z]{1,4}[-_ ]?\d{3,}/);
+    return {
+        sampleId: sampleMatch ? sampleMatch[0].replace(/\s+/g, '') : '',
+    };
+}
+
+async function render() {
+    await loadCurrentUser();
+    const route = getRoute();
+    const routeInfo = parseRoute(route);
+    if (!currentUser && route !== 'register') {
+        renderLogin();
+        return;
+    }
+    if (route === 'register') {
+        renderRegister();
+        return;
+    }
+    const userRoute = currentUser?.role || 'login';
+    if (route !== userRoute && route !== 'login') {
+        if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
+            await renderReviewerCase(routeInfo.caseId);
+            return;
+        }
+        setRoute(userRoute);
+        return;
+    }
+    if (userRoute === 'submitter') renderSubmitter(roles.submitter);
+    else if (userRoute === 'doctor') renderDoctor(roles.doctor);
+    else if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
+        await renderReviewerCase(routeInfo.caseId);
+    } else if (userRoute === 'reviewer') renderReviewer(roles.reviewer);
+    else if (userRoute === 'admin') await renderAdmin(roles.admin);
+    else renderLogin();
+}
+
+window.addEventListener('hashchange', render);
+render();
