@@ -5,6 +5,7 @@
     if (!new URLSearchParams(location.search).get('case_id')) return;
 
     let backdrop = null;
+    let titleNode = null;
     let messageNode = null;
     let pendingItem = null;
     let bypass = false;
@@ -58,6 +59,7 @@
         badge.textContent = '!';
         const titleText = document.createElement('span');
         titleText.textContent = '确认删除';
+        titleNode = titleText;
         title.append(badge, titleText);
 
         messageNode = document.createElement('p');
@@ -81,10 +83,42 @@
         document.body.appendChild(backdrop);
     }
 
+    // 用右键位置的命中结果还原原来的区域名/细胞数，取不到就退回通用文案
+    function describeTarget(menu) {
+        try {
+            const store = window.__vuex_store__;
+            const area = store?.state?.areaShape?.shapeDrawController;
+            const map = area?.mapViewer?.map;
+            if (!map) return null;
+            const menuRect = menu.getBoundingClientRect();
+            const viewRect = map.getViewport().getBoundingClientRect();
+            const pixel = [menuRect.left - viewRect.left, menuRect.top - viewRect.top];
+            let hit = null;
+            map.forEachFeatureAtPixel(pixel, (feature) => { if (!hit) hit = feature; return true; }, { hitTolerance: 4 });
+            if (!hit) return null;
+            const id = hit.getId();
+            const label = hit.get?.('label') || '未命名对象';
+            const regions = area.getAllRegions?.() || [];
+            const isRegion = regions.some((region) => String(region.getId()) === String(id));
+            if (!isRegion) {
+                return { title: '删除标签', text: `确认删除标签「${label}」？删除后不可撤销。` };
+            }
+            const cells = store?.state?.drawShape?.shapeDrawController?.getFeaturesInRegion?.(hit, id) || [];
+            return { title: '删除区域', text: `将删除区域「${label}」及其包含的 ${cells.length} 个标注对象，操作不可撤销。` };
+        } catch (error) {
+            return null;
+        }
+    }
+
     function openConfirm(item) {
         ensureUi();
         pendingItem = item;
-        messageNode.textContent = '将删除选中的标注对象；若选中的是区域，区域内已标注的细胞会一并删除。此操作不可撤销。';
+        const described = describeTarget(item.parentElement) || {
+            title: '确认删除',
+            text: '将删除选中的标注对象；若选中的是区域，区域内已标注的细胞会一并删除。此操作不可撤销。',
+        };
+        titleNode.textContent = described.title;
+        messageNode.textContent = described.text;
         backdrop.hidden = false;
         backdrop.querySelector('.is-danger').focus({ preventScroll: true });
     }
