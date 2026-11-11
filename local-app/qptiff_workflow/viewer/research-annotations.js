@@ -251,7 +251,7 @@
             map.getView().fit(feature.getGeometry().getExtent(),{padding:[40,40,40,40],duration:250});
             if(!viewerBackup)viewerBackup=before;
             activeSnapshot={id:record.id,region_name:record.region_name,source:record.source,cell_count:record.state.drawFeatures.length};
-            selectedRegion=String(record.region_id);refreshRegions();panel.hidden=true;
+            selectedRegion=String(record.region_id);refreshRegions();setPanelOpen(false);
         } catch(error) {
             if(before) {
                 try {await replaceViewer(before.state,true);restoreView(before);refreshRegions();}
@@ -334,6 +334,80 @@
             updateLoadControls();
         }
     }
+    const PANEL_MARGIN = 12;
+    let panelDragState = null;
+
+    function clampPanelPosition(x, y) {
+        const width = panel?.offsetWidth || 380;
+        const height = panel?.offsetHeight || 320;
+        const maxX = Math.max(PANEL_MARGIN, window.innerWidth - width - PANEL_MARGIN);
+        const maxY = Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN);
+        return {
+            x: Math.min(Math.max(PANEL_MARGIN, x), maxX),
+            y: Math.min(Math.max(PANEL_MARGIN, y), maxY),
+        };
+    }
+
+    function setPanelPosition(x, y) {
+        if (!panel) return;
+        const next = clampPanelPosition(
+            Number.isFinite(x) ? x : PANEL_MARGIN,
+            Number.isFinite(y) ? y : PANEL_MARGIN
+        );
+        panel.style.left = `${next.x}px`;
+        panel.style.top = `${next.y}px`;
+    }
+
+    function placePanelNearTrigger() {
+        const trigger = document.querySelector('.research-trigger');
+        if (!panel || !trigger) { setPanelPosition(PANEL_MARGIN, 96); return; }
+        const rect = trigger.getBoundingClientRect();
+        setPanelPosition(rect.left, rect.bottom + 10);
+    }
+
+    function handlePanelDragMove(event) {
+        if (!panelDragState) return;
+        setPanelPosition(
+            event.clientX - panelDragState.offsetX,
+            event.clientY - panelDragState.offsetY
+        );
+    }
+
+    function handlePanelDragEnd() {
+        panelDragState = null;
+        window.removeEventListener('pointermove', handlePanelDragMove);
+        window.removeEventListener('pointerup', handlePanelDragEnd);
+    }
+
+    function handlePanelDragStart(event) {
+        if (!panel || (event.button !== undefined && event.button !== 0)) return;
+        const rect = panel.getBoundingClientRect();
+        panelDragState = {
+            offsetX: event.clientX - rect.left,
+            offsetY: event.clientY - rect.top,
+        };
+        window.addEventListener('pointermove', handlePanelDragMove);
+        window.addEventListener('pointerup', handlePanelDragEnd);
+    }
+
+    function setPanelOpen(open) {
+        if (!panel) return;
+        panel.hidden = !open;
+        document.querySelector('.research-trigger')?.classList.toggle('is-open', open);
+        if (!open) return;
+        if (panel.dataset.placed === '1') {
+            setPanelPosition(parseFloat(panel.style.left), parseFloat(panel.style.top));
+        } else {
+            placePanelNearTrigger();
+            panel.dataset.placed = '1';
+        }
+    }
+
+    window.addEventListener('resize', () => {
+        if (!panel || panel.hidden) return;
+        setPanelPosition(parseFloat(panel.style.left), parseFloat(panel.style.top));
+    });
+
     function makeButton(label, callback) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -441,20 +515,51 @@
         const toolbar = document.querySelector('.function-toolbar');
         if (!toolbar) return;
         const trigger = makeButton('研究标注', () => {
-            panel.hidden = !panel.hidden;
-            if (!panel.hidden) {
+            const open = panel.hidden;
+            setPanelOpen(open);
+            if (open) {
                 refreshRegions();
                 refreshRecords().catch(error => status(error.message, true));
             }
         });
         trigger.className = 'el-button is-text research-trigger';
+        trigger.setAttribute('aria-label', '研究标注');
+        // 与「3 W/L滤镜」等原生入口同构：序号块 + 文字标签
+        const triggerIndex = document.createElement('span');
+        triggerIndex.className = 'toolbar-index';
+        triggerIndex.textContent = '10';
+        const triggerLabel = document.createElement('span');
+        triggerLabel.className = 'toolbar-label';
+        triggerLabel.textContent = '研究标注';
+        trigger.replaceChildren(triggerIndex, triggerLabel);
         toolbar.querySelector('.sub-btns')?.appendChild(trigger);
 
         panel = document.createElement('section');
         panel.className = 'research-panel';
         panel.hidden = true;
-        const title = document.createElement('strong');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '研究标注快照');
+        // 与 W/L 滤镜面板同款：可拖动的标题栏 + 右上关闭
+        const header = document.createElement('div');
+        header.className = 'research-panel-header';
+        const headText = document.createElement('div');
+        headText.className = 'research-panel-headtext';
+        const title = document.createElement('div');
+        title.className = 'research-panel-title';
         title.textContent = '研究标注快照';
+        const subtitle = document.createElement('div');
+        subtitle.className = 'research-panel-subtitle';
+        subtitle.textContent = '按所选区域追加保存，不影响日常标注';
+        headText.append(title, subtitle);
+        const closeButton = document.createElement('button');
+        closeButton.type = 'button';
+        closeButton.className = 'research-panel-close';
+        closeButton.setAttribute('aria-label', '关闭研究标注');
+        closeButton.textContent = '\u00d7';
+        closeButton.addEventListener('pointerdown', (event) => event.stopPropagation());
+        closeButton.addEventListener('click', () => setPanelOpen(false));
+        header.append(headText, closeButton);
+        header.addEventListener('pointerdown', handlePanelDragStart);
         const typeSelect = document.createElement('select');
         typeSelect.className = 'research-type';
         typeSelect.setAttribute('aria-label', '研究类型');
@@ -485,8 +590,8 @@
         notice.className = 'research-status';
         const records = document.createElement('ul');
         records.className = 'research-records';
-        panel.append(title, typeSelect, select, modelNote, actions, help, notice, records);
-        toolbar.appendChild(panel);
+        panel.append(header, typeSelect, select, modelNote, actions, help, notice, records);
+        document.body.appendChild(panel);
         viewerNotice=document.createElement('aside');viewerNotice.className='research-loaded-notice';viewerNotice.hidden=true;
         const loadedText=document.createElement('span');
         viewerNotice.append(loadedText,makeButton('恢复加载前状态',restoreViewer));document.body.appendChild(viewerNotice);
@@ -494,22 +599,65 @@
     const style = document.createElement('style');
     style.textContent = `
       .research-panel[hidden] { display:none; }
-      .research-panel { position:absolute; z-index:2000; top:100%; left:0; width:370px;
-        max-width:90vw; max-height:65vh; overflow:auto; padding:14px; background:#fff;
-        color:#263238; border:1px solid #cbd5db; border-radius:8px; box-shadow:0 8px 24px #0002; }
-      .research-panel select, .research-model-note { display:block; width:100%; margin:10px 0;
-        padding:6px; box-sizing:border-box; }
-      .research-actions { display:flex; flex-wrap:wrap; gap:6px; }
-      .research-actions button { padding:6px 8px; cursor:pointer; }
-      .research-panel p { margin:10px 0 4px; font-size:12px; line-height:1.5; }
-      .research-records { padding-left:18px; font-size:12px; line-height:1.6; }
-      .research-record-preview { margin:2px 0; padding:2px 6px; cursor:pointer; }
-      .research-record-load { margin:2px 0;padding:2px 6px;cursor:pointer; }
+      .research-panel { position:fixed; z-index:2100; top:112px; left:24px;
+        width:min(380px, calc(100vw - 24px)); max-height:min(72vh, calc(100vh - 24px)); overflow:auto;
+        margin:0; padding:12px 12px 14px; background:rgba(248,250,250,.97);
+        backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
+        border:1px solid var(--viewer-border-soft, #dfe6e9); border-radius:12px;
+        box-shadow:0 16px 34px rgba(15,23,27,.24); box-sizing:border-box;
+        color:var(--viewer-text, #1f2d33); font-family:inherit; }
+      .research-panel-header { display:flex; align-items:flex-start; justify-content:space-between;
+        gap:10px; margin:-2px -2px 12px; padding:2px 2px 9px;
+        border-bottom:1px solid var(--viewer-border-soft, #dfe6e9);
+        cursor:move; user-select:none; touch-action:none; }
+      .research-panel-headtext { min-width:0; }
+      .research-panel-title { color:var(--viewer-text, #1f2d33); font-size:15px; font-weight:700; line-height:1.2; }
+      .research-panel-subtitle { margin-top:3px; color:var(--viewer-text-muted, #5b6b73);
+        font-size:11px; font-weight:600; line-height:1.2; }
+      .research-panel-close { flex:0 0 auto; width:24px; height:24px; margin:0; padding:0;
+        border:0; border-radius:6px; background:transparent; color:var(--viewer-text-muted, #5b6b73);
+        font-family:inherit; font-size:17px; line-height:1; cursor:pointer; }
+      .research-panel-close:hover { background:var(--viewer-accent-soft, rgba(15,118,110,.12));
+        color:var(--viewer-accent, #0f766e); }
+      .research-panel select, .research-model-note { display:block; width:100%; height:32px; margin:0 0 8px;
+        padding:0 8px; box-sizing:border-box; border:1px solid var(--viewer-border-soft, #dfe6e9);
+        border-radius:8px; background:#fff; color:var(--viewer-text, #1f2d33);
+        font-family:inherit; font-size:13px; font-weight:600; }
+      .research-model-note { font-weight:500; }
+      .research-model-note::placeholder { color:var(--viewer-text-muted, #95a5a6); font-weight:500; }
+      .research-actions { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-top:10px; }
+      .research-actions button { min-height:32px; margin:0; padding:6px 10px; border-radius:8px;
+        border:1px solid var(--viewer-border-soft, #dfe6e9); background:#fff; color:var(--viewer-text, #1f2d33);
+        font-family:inherit; font-size:13px; font-weight:600; cursor:pointer;
+        transition:background .16s ease, color .16s ease, border-color .16s ease; }
+      .research-actions button:hover:not(:disabled) { background:var(--viewer-accent-soft, rgba(15,118,110,.12));
+        border-color:var(--viewer-accent, #0f766e); color:var(--viewer-accent, #0f766e); }
+      .research-actions button:disabled { cursor:default; opacity:.5; }
+      .research-actions .research-restore-viewer { grid-column:1 / -1; }
+      .research-panel p { margin:10px 0 4px; color:var(--viewer-text-muted, #5b6b73); font-size:12px; line-height:1.5; }
+      .research-records { margin:6px 0 0; padding-left:18px; color:var(--viewer-text, #1f2d33);
+        font-size:12px; line-height:1.6; }
+      .research-record-preview, .research-record-load { margin:2px 0; padding:2px 6px; cursor:pointer; }
       .research-loaded-notice[hidden] { display:none; }
       .research-loaded-notice { position:fixed;bottom:18px;right:18px;z-index:2100;max-width:min(640px,85vw);
         display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;background:#fff8e7;color:#573d13;
         border:1px solid #d8ba72;border-radius:8px;font-size:13px;box-shadow:0 4px 15px #0002; }
       .research-loaded-notice button { padding:5px 8px;cursor:pointer; }
+      .function-toolbar .sub-btns .research-trigger { display:inline-flex; align-items:center; justify-content:center;
+        height:30px; min-height:30px; margin:0 !important; padding:4px 8px; border-radius:8px;
+        color:var(--viewer-text, #1f2d33); font-family:inherit; font-size:13px; font-weight:600;
+        letter-spacing:normal; line-height:1; }
+      .function-toolbar .sub-btns .research-trigger:hover:not(.is-disabled) {
+        background:var(--viewer-accent-soft, rgba(15,118,110,.12)) !important; color:var(--viewer-accent, #0f766e) !important; }
+      .function-toolbar .sub-btns .research-trigger.is-open {
+        background:var(--viewer-accent-soft, rgba(15,118,110,.12)) !important; color:var(--viewer-accent, #0f766e) !important; }
+      .research-trigger .toolbar-index { display:inline-flex; align-items:center; justify-content:center;
+        width:17px; min-width:17px; height:17px; margin-right:4px; padding:0; border-radius:5px;
+        background:var(--viewer-surface-muted, #f5f7f8); color:var(--viewer-text-muted, #5b6b73);
+        font-size:11px; font-weight:700; line-height:1; }
+      .research-trigger .toolbar-label { white-space:nowrap; }
+      .research-trigger.is-open .toolbar-index { background:rgba(255,255,255,.8); color:var(--viewer-accent, #0f766e); }
+      .function-toolbar .sub-btns { gap: 2px; padding-left: 4px; padding-right: 4px; }
     `;
     document.head.appendChild(style);
     const observer = new MutationObserver(() => {

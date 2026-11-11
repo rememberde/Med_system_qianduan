@@ -48,32 +48,32 @@
         style.id = STYLE_ID;
         style.textContent = `
             #${ROOT_ID} {
-                position: fixed;
-                right: 20px;
-                bottom: 110px;
-                z-index: 9998;
                 display: flex;
                 flex-direction: column;
-                align-items: flex-end;
+                align-items: stretch;
                 gap: 6px;
+                margin: 6px 8px 10px;
+                padding-top: 8px;
+                border-top: 1px dashed var(--viewer-border-soft, #e8ecef);
                 font-family: inherit;
             }
             #${ROOT_ID} .dc-button {
-                min-width: 132px;
-                padding: 10px 18px;
+                width: 100%;
+                box-sizing: border-box;
+                padding: 9px 12px;
                 border: none;
                 border-radius: 8px;
-                background: #1565c0;
+                background: var(--viewer-accent, #0f766e);
                 color: #fff;
                 font-size: 14px;
                 font-weight: 600;
                 letter-spacing: 1px;
                 cursor: pointer;
-                box-shadow: 0 4px 14px rgba(21, 101, 192, .32);
+                box-shadow: 0 3px 10px rgba(15, 118, 110, .28);
                 transition: background .16s ease, transform .16s ease;
             }
             #${ROOT_ID} .dc-button:hover:not(:disabled) {
-                background: #0d47a1;
+                background: #0b5c56;
                 transform: translateY(-1px);
             }
             #${ROOT_ID} .dc-button:disabled {
@@ -82,34 +82,64 @@
                 box-shadow: none;
             }
             #${ROOT_ID} .dc-done {
-                padding: 8px 14px;
+                width: 100%;
+                box-sizing: border-box;
+                padding: 8px 10px;
                 border: 1px solid #a5d6a7;
                 border-radius: 8px;
                 background: #e8f5e9;
                 color: #2e7d32;
-                font-size: 13px;
+                font-size: 12px;
                 font-weight: 600;
-                white-space: nowrap;
+                line-height: 1.35;
+                text-align: center;
+                white-space: normal;
             }
             #${ROOT_ID} .dc-hint {
-                font-size: 12px;
-                color: #607d8b;
-                background: rgba(255, 255, 255, .92);
-                border-radius: 6px;
-                padding: 2px 8px;
+                font-size: 11px;
+                line-height: 1.35;
+                text-align: center;
+                color: var(--viewer-text-muted, #5b6b73);
             }
         `;
         document.head.appendChild(style);
     }
 
+    /**
+     * 目标位置：最左侧「操作」面板（区域画笔所在面板）底部，紧随 el-collapse。
+     * 查看器是打包产物，左栏由 Vue 渲染，脚本执行时可能还没挂出来，
+     * 因此找不到宿主就返回 null，由下面的 MutationObserver 重试。
+     */
+    function findLeftPanel() {
+        const panel = document.querySelector('.left-panel');
+        if (!panel) {
+            return null;
+        }
+        const collapse = panel.querySelector('.el-collapse');
+        const anchor =
+            collapse && collapse.parentElement === panel ? collapse : null;
+        return { panel, anchor };
+    }
+
     function mountRoot() {
+        const host = findLeftPanel();
+        if (!host) {
+            return null;
+        }
         let root = document.getElementById(ROOT_ID);
-        if (root) {
+        if (root && root.parentElement === host.panel) {
             return root;
+        }
+        if (root) {
+            root.remove();
         }
         root = document.createElement('div');
         root.id = ROOT_ID;
-        document.body.appendChild(root);
+        if (host.anchor) {
+            host.anchor.insertAdjacentElement('afterend', root);
+        } else {
+            host.panel.appendChild(root);
+        }
         return root;
     }
 
@@ -123,6 +153,9 @@
         }
         ensureStyle();
         const root = mountRoot();
+        if (!root) {
+            return;
+        }
         root.innerHTML = '';
 
         if (detectedAt) {
@@ -216,6 +249,18 @@
     } else {
         loadState();
     }
+
+    // 左栏（操作面板）由 Vue 异步渲染：宿主未出现时靠观察器补挂，被重渲染顶掉时也补回来
+    const retryObserver = new MutationObserver(() => {
+        if (role !== 'doctor') {
+            return;
+        }
+        const root = document.getElementById(ROOT_ID);
+        if (!root || !root.isConnected) {
+            render();
+        }
+    });
+    retryObserver.observe(document.body, { childList: true, subtree: true });
 
     // 转交/归档等动作可能改变状态，页面内路由切换时重新取一次
     window.addEventListener('hashchange', () => {
