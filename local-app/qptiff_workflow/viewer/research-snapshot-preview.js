@@ -55,9 +55,16 @@
     function build() {
         if (ui) return;
         const dialog = document.createElement('dialog'); dialog.className = 'research-preview';
-        const header = document.createElement('header');
-        const title = document.createElement('strong'); title.textContent = '研究快照可视化';
-        header.append(title, button('关闭', () => dialog.close()));
+        const header = document.createElement('header'); header.className = 'research-preview-head';
+        const headMain = document.createElement('div'); headMain.className = 'research-preview-titles';
+        const title = document.createElement('h2'); title.className = 'research-preview-title'; title.textContent = '研究快照可视化';
+        const subtitle = document.createElement('p'); subtitle.className = 'research-preview-subtitle';
+        subtitle.textContent = '只读预览 · 不写入标注 · 三列对照使用同一张原始切片底图';
+        headMain.append(title, subtitle);
+        const closeButton = button('\u00d7', () => dialog.close());
+        closeButton.className = 'research-preview-close';
+        closeButton.setAttribute('aria-label', '关闭');
+        header.append(headMain, closeButton);
         const controls = document.createElement('div'); controls.className = 'research-preview-controls';
         const region = makeSelect('区域', 'preview-region');
         const model = makeSelect('模型预测快照', 'preview-model');
@@ -89,9 +96,10 @@
         exportLabel.append(exportBoxes,' 导出包含对照框');
         const boxCount=document.createElement('span');boxCount.setAttribute('role','status');boxCount.className='research-box-count';
         boxTools.append(addBox,undoBox,clearBoxes,boxColorLabel,numbersLabel,exportLabel,boxCount);
-        const help = document.createElement('p');
+        const help = document.createElement('p'); help.className = 'research-preview-help';
         help.textContent = '三列使用同一张原始切片底图，快照未记录历史 WL 参数。点击“添加对照框”后可在任一图上拖框，三列同步编号；对照框按区域临时保留，刷新页面后清除，不修改标注。';
-        const status = document.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live','polite');
+        const status = document.createElement('p'); status.className = 'research-preview-status';
+        status.setAttribute('role', 'status'); status.setAttribute('aria-live','polite');
         const cards = document.createElement('div'); cards.className = 'research-preview-cards';
         const footer = document.createElement('footer');
         const rawDownload = button('下载原图 PNG（2×）', () => downloadSnapshotPNG('raw')); rawDownload.disabled = true;
@@ -101,7 +109,12 @@
             dialog.classList.toggle('research-preview-clean');
             hide.textContent = dialog.classList.contains('research-preview-clean') ? '显示操作栏' : '隐藏操作栏，便于截图';
         });
-        footer.append(rawDownload, modelDownload, doctorDownload, hide); dialog.append(header, controls, boxTools, help, status, cards, footer);
+        hide.className = 'research-preview-hide';
+        footer.className = 'research-preview-foot';
+        footer.append(rawDownload, modelDownload, doctorDownload, hide);
+        const body = document.createElement('div'); body.className = 'research-preview-body';
+        body.append(controls, boxTools, help, status, cards);
+        dialog.append(header, body, footer);
         document.body.appendChild(dialog);
         ui = { dialog, controls, region:region.select, model:model.select, doctor:doctor.select,
             mode:mode.select, width:width.select, color, cards, status, rawDownload, modelDownload, doctorDownload,
@@ -386,28 +399,69 @@
         } catch (error) { if (token === generation && error.name !== 'AbortError') setStatus(error.message,true); }
     }
     const style=document.createElement('style');style.textContent=`
-      .research-preview { width:min(1440px,94vw); max-width:94vw; max-height:92vh; box-sizing:border-box;
-        padding:18px; border:1px solid #cbd5db; border-radius:10px; color:#263238; background:#fff; overflow:auto; }
-      .research-preview::backdrop { background:#0009; }
-      .research-preview header,.research-preview footer { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-      .research-preview header strong { font-size:20px; }
-      .research-preview button { cursor:pointer; padding:7px 12px; }
-      .research-preview button:disabled { cursor:default; opacity:.5; }
-      .research-preview-controls { display:flex;flex-wrap:wrap;gap:12px; margin:16px 0; }
-      .research-preview-controls label { display:flex;flex-direction:column;gap:5px;font-size:13px; }
-      .research-preview-box-tools { display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0; }
-      .research-preview-box-tools label,.research-box-count { font-size:13px; }
-      .research-box-drawing canvas { cursor:crosshair;touch-action:none; }
-      .research-preview select { padding:6px;max-width:300px; }
-      .research-preview p { font-size:13px;line-height:1.6; }
-      .research-preview-cards { display:flex;gap:12px;align-items:start; }
-      .research-preview-cards figure { flex:1;min-width:0;margin:0; }
-      .research-preview-cards figcaption { margin-bottom:8px;font-size:14px;font-weight:600; }
-      .research-preview-cards canvas { width:100%;height:auto;display:block;background:#000; }
-      .research-preview-cards figure:only-child { max-width:760px;margin:auto; }
-      .research-preview footer { margin-top:16px;flex-wrap:wrap; }
-      .research-preview-clean .research-preview-controls,.research-preview-clean .research-preview-box-tools,.research-preview-clean > p { display:none; }
-      @media(max-width:720px) { .research-preview-cards { flex-direction:column; } .research-preview-cards figure {width:100%;} }
+      .research-preview { width:min(1480px,95vw); max-width:95vw; max-height:92vh; box-sizing:border-box;
+        padding:0; border:0; border-radius:16px; overflow:hidden; display:flex; flex-direction:column;
+        color:#1f2d33; background:#fff; box-shadow:0 30px 80px rgba(11,18,22,.42); font-family:inherit; }
+      .research-preview::backdrop { background:rgba(12,20,24,.6); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); }
+      .research-preview-head { display:flex; align-items:center; justify-content:space-between; gap:16px;
+        padding:15px 20px; border-bottom:1px solid #e7edf0; background:linear-gradient(180deg,#fff,#f7fafb); }
+      .research-preview-titles { min-width:0; }
+      .research-preview-title { margin:0; font-size:18px; font-weight:700; line-height:1.25; letter-spacing:.2px; }
+      .research-preview-subtitle { margin:4px 0 0; color:#6f8089; font-size:12px; font-weight:500; line-height:1.4; }
+      .research-preview button.research-preview-close { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center;
+        width:34px; height:34px; padding:0; border:1px solid #dde5e9; border-radius:10px; background:#fff;
+        color:#5b6b73; font-size:20px; font-weight:400; line-height:1; }
+      .research-preview button.research-preview-close:hover { background:#eff5f5; border-color:#b6d8d3; color:#0f766e; }
+      .research-preview-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px 20px 6px; }
+      .research-preview button { cursor:pointer; height:34px; padding:0 14px; border-radius:9px; border:1px solid #dde5e9;
+        background:#fff; color:#33454d; font-family:inherit; font-size:13px; font-weight:600;
+        transition:background .16s ease, border-color .16s ease, color .16s ease; }
+      .research-preview button:hover:not(:disabled) { background:rgba(15,118,110,.08); border-color:#0f766e; color:#0f766e; }
+      .research-preview button:disabled { cursor:default; opacity:.45; background:#f7f9fa; }
+      .research-preview button:focus { outline:none; }
+      .research-preview button:focus-visible { outline:2px solid rgba(15,118,110,.4); outline-offset:2px; }
+      .research-preview-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr));
+        gap:12px; margin:0 0 14px; }
+      .research-preview-controls label { display:flex; flex-direction:column; gap:6px; min-width:0;
+        color:#6f8089; font-size:11px; font-weight:700; letter-spacing:.3px; }
+      .research-preview select { width:100%; max-width:none; height:34px; padding:0 10px; box-sizing:border-box;
+        border:1px solid #dde5e9; border-radius:9px; background:#fff; color:#1f2d33;
+        font-family:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+      .research-preview select:focus { outline:none; border-color:#0f766e; box-shadow:0 0 0 3px rgba(15,118,110,.14); }
+      .research-preview-controls input[type=color] { width:64px; height:34px; padding:3px; box-sizing:border-box;
+        border:1px solid #dde5e9; border-radius:9px; background:#fff; cursor:pointer; }
+      .research-preview-box-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+        margin:0 0 12px; padding:10px 12px; background:#f6f9f9; border:1px solid #e7edf0; border-radius:12px; }
+      .research-preview-box-tools label { display:inline-flex; align-items:center; gap:6px;
+        color:#44545c; font-size:12px; font-weight:600; }
+      .research-preview-box-tools input[type=checkbox] { width:15px; height:15px; margin:0; accent-color:#0f766e; }
+      .research-preview-box-tools input[type=color] { width:36px; height:26px; padding:2px; border-radius:7px; }
+      .research-preview-box-tools button[aria-pressed="true"] { background:#0f766e; border-color:#0f766e; color:#fff; }
+      .research-box-count { color:#6f8089; font-size:12px; font-weight:600; }
+      .research-box-drawing canvas { cursor:crosshair; touch-action:none; }
+      .research-preview-help { margin:0 0 8px; color:#7b8b93; font-size:12px; line-height:1.65; }
+      .research-preview-status { margin:0 0 12px; color:#425466; font-size:12px; font-weight:600; line-height:1.6; }
+      .research-preview-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; align-items:start; }
+      .research-preview-cards figure { min-width:0; margin:0;
+        display:flex; flex-direction:column; gap:8px; padding:10px; background:#fff;
+        border:1px solid #e4ebee; border-radius:14px; box-shadow:0 2px 10px rgba(15,23,27,.06); }
+      .research-preview-cards figcaption { display:flex; align-items:center; gap:8px; margin:0;
+        color:#2c3e46; font-size:13px; font-weight:700; line-height:1.35; }
+      .research-preview-cards figcaption::before { content:''; flex:0 0 auto; width:6px; height:6px;
+        border-radius:50%; background:#0f766e; }
+      .research-preview-cards canvas { width:100%; height:auto; display:block; background:#0b0f11; border-radius:9px; }
+      .research-preview-cards figure > p { margin:0; padding:18px 8px; color:#8b9aa1; font-size:12px; text-align:center; }
+      .research-preview-cards figure:only-child { grid-column:1 / -1; width:min(760px,100%); margin:0 auto; }
+      .research-preview-foot { display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+        padding:13px 20px; border-top:1px solid #e7edf0; background:#f8fafb; }
+      .research-preview-foot .research-preview-hide { margin-left:auto; }
+      .research-preview-clean .research-preview-body { padding-top:14px; }
+      .research-preview-clean .research-preview-controls,
+      .research-preview-clean .research-preview-box-tools,
+      .research-preview-clean .research-preview-help,
+      .research-preview-clean .research-preview-status { display:none; }
+      @media(max-width:1100px) { .research-preview-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+      @media(max-width:720px) { .research-preview-cards { grid-template-columns:1fr; } }
     `;document.head.appendChild(style);
     window.ResearchSnapshotPreview={open};
 })();
