@@ -45,3 +45,6 @@ desktop.ini
 
 # 交接包整体校验和（本仓库仅存子集，哈希已失效）
 SHA256SUMS.txt
+
+# 本地运行产物：查看器状态等（只忽略 local-app 下的，remote-services 的 datasets 是代码包）
+local-app/datasets/

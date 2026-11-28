@@ -9,7 +9,6 @@ from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from config import BaseConfig
 from werkzeug.security import generate_password_hash, check_password_hash  
-from utils.utils_data import get_date_and_makedir  
 from utils.mask_generation import get_mask
 from utils.mask_to_polygons_yolo import mask_to_polygons
 from PIL import Image, ImageOps, ImageEnhance, ImageDraw
@@ -23,6 +22,7 @@ import time
 import uuid
 import zipfile
 from threading import Lock
+from functools import wraps
 from sqlalchemy import inspect, text
 from shapely.geometry import Polygon
 from rtree import index as _index
@@ -43,17 +43,19 @@ from models_tables import (
     QptiffAwaitTable,
     QptiffWorkflowCaseTable,
     QptiffNotificationTable,
-    InfoTable,
-    InfoRectTable,
-    InfoPolygonsTable,
 )
-from models_tables import MaskTable, PictureTable, YoloRectTable, YoloPolygonsTable, CoordinateRectTable, CoordinatePolygonsTable
 from models_tables import (
     QptiffAuditLog,
     QptiffAnnotationSnapshot,
     QptiffCaseRegionStat,
     QptiffCaseTimeEvent,
     QptiffReportArchive,
+    QptiffProbeDict,
+    QptiffProbeRule,
+    QptiffProbeRuleHistory,
+    QptiffCaseJudgement,
+    QptiffAiRun,
+    AUDIT_EXTRA_COLUMNS,
 )
 import audit_annotation
 import audit_export
@@ -287,6 +289,11 @@ AUDIT_MODELS = (
     QptiffCaseRegionStat,
     QptiffCaseTimeEvent,
     QptiffReportArchive,
+    QptiffProbeDict,
+    QptiffProbeRule,
+    QptiffProbeRuleHistory,
+    QptiffCaseJudgement,
+    QptiffAiRun,
 )
 
 # 只追加表：禁止 UPDATE / DELETE
@@ -390,6 +397,32 @@ def _assert_audit_triggers():
     raise RuntimeError(message)
 
 
+def _ensure_columns(table_name, columns):
+    """幂等给指定表补列。只执行 ADD COLUMN，不删不改不改数据。"""
+    existing = {c["name"] for c in inspect(db.engine).get_columns(table_name)}
+    added = []
+    for column_name, column_type in columns.items():
+        if column_name in existing:
+            continue
+        try:
+            db.session.execute(
+                text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
+            )
+            db.session.commit()
+            added.append(column_name)
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            logger.warning(
+                "表 %s 补列 %s 失败（应用账号通常无 DDL 权限，需运维执行 DDL）: %s",
+                table_name,
+                column_name,
+                exc,
+            )
+    if added:
+        logger.info("表 %s 补列: %s", table_name, ", ".join(added))
+    return added
+
+
 def ensure_audit_schema():
     """建审计表、补病例表列、建不可篡改触发器并自检。幂等，可重复执行。"""
     inspector = inspect(db.engine)
@@ -398,8 +431,22 @@ def ensure_audit_schema():
     for model in AUDIT_MODELS:
         if model.__tablename__ in existing_tables:
             continue
-        model.__table__.create(db.engine, checkfirst=True)
-        logger.info("审计表已创建: %s", model.__tablename__)
+        try:
+            model.__table__.create(db.engine, checkfirst=True)
+            logger.info("审计表已创建: %s", model.__tablename__)
+        except Exception as exc:  # noqa: BLE001
+            # 应用账号（qptiff_app）没有 CREATE 权限，DDL 由运维用 root 执行。
+            # 这里绝不能抛出去：建表失败不应让整个服务起不来。
+            db.session.rollback()
+            logger.warning(
+                "审计表 %s 建表失败（应用账号通常无 DDL 权限，需运维执行 DDL）: %s",
+                model.__tablename__,
+                exc,
+            )
+
+    for extra_table, extra_columns in AUDIT_EXTRA_COLUMNS.items():
+        if extra_table in existing_tables:
+            _ensure_columns(extra_table, extra_columns)
 
     case_table = QptiffWorkflowCaseTable.__tablename__
     if case_table in existing_tables:
@@ -504,6 +551,11 @@ DEFAULT_MODEL_CHECKSUM = (os.environ.get("MODEL_CHECKSUM") or "").strip()
 
 # 单条审计前后值上限；超限只保留哈希与长度，避免大几何撑爆审计表
 AUDIT_JSON_MAX_CHARS = 20000
+
+# 本地时区偏移（UTC+8）：统一入口，避免各处硬编码
+LOCAL_TZ_OFFSET_HOURS = int(os.environ.get("QPTIFF_TZ_OFFSET", "8") or 8)
+LOCAL_SHIFT = timedelta(hours=LOCAL_TZ_OFFSET_HOURS)
+LOCAL_TZ = timezone(LOCAL_SHIFT)
 
 TIME_TYPE_LABELS = {
     "submit": "送检",
@@ -800,6 +852,48 @@ def get_qptiff_session_role():
 
 def require_qptiff_login():
     return bool(session.get("qptiff_username"))
+
+
+# 统计报表导出默认只给管理员；可用环境变量放开给医生/审核人
+STAT_EXPORT_ROLES = {
+    item.strip().lower()
+    for item in (os.environ.get("STAT_EXPORT_ROLES") or "admin").split(",")
+    if item.strip()
+}
+
+
+STAT_VIEW_ROLES = {"admin", "doctor", "reviewer"}
+
+
+def require_roles(allowed, message=None):
+    """接口级角色校验装饰器：未登录 401，角色不在白名单 403。
+
+    用法：写在 @app.route 之下、视图函数之上，视图内不再手写 denied 分支。
+    """
+    allowed_roles = {str(item).strip().lower() for item in allowed if str(item).strip()}
+    deny_text = message or "当前角色无权访问该接口"
+
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            if not require_qptiff_login():
+                return jsonify({"error": "Unauthorized"}), 401
+            if get_qptiff_session_role() not in allowed_roles:
+                return jsonify({"error": deny_text}), 403
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+STAT_VIEW = require_roles(STAT_VIEW_ROLES, "当前角色无权查看统计报表")
+STAT_EXPORT = require_roles(
+    STAT_EXPORT_ROLES,
+    "当前角色无权导出统计报表（可导出角色：{}）".format(
+        "、".join(sorted(STAT_EXPORT_ROLES))
+    ),
+)
 
 
 def _json_loads_safe(raw, default=None):
@@ -2429,165 +2523,6 @@ def logout():
     session.pop('role', None)
     return redirect(url_for('login'))
 
-@app.route('/save_annotations', methods=['POST'])  
-def save_annotations():  
-    if 'yoloContent' not in request.form or "coordinateContent" not in request.form:  
-        return jsonify({'error': 'Missing annotation content'}), 400  
-    file = request.files.get('file')  
-    yoloContent = request.form['yoloContent']  
-    coordinateContent = json.loads(request.form['coordinateContent'])  
-
-    filename = request.form.get('filename') or (file.filename if file else None)
-    case_id = request.form.get('case_id')
-    if case_id and (not filename or filename.startswith('default') or filename.startswith('workflow_case_')):
-        try:
-            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
-            if case_row and case_row.qptiff_name:
-                filename = case_row.qptiff_name
-        except Exception:
-            pass
-
-    target_filename = filename if filename else "image.png"
-    directory = get_date_and_makedir()
-    base_filename = os.path.splitext(target_filename)[0]  
-    picture_url = os.path.join(directory, target_filename)  
-    if file and file.filename != '':
-        try:
-            file.save(picture_url)  
-        except Exception as e:
-            logger.warning(f"Error saving uploaded file in save_annotations: {e}")
-
-    picture_table = PictureTable(picture_name=target_filename, picture_url=picture_url)
-    picture_id = picture_table.add_picture()
-    
-    annotation_filepath_coordinate = os.path.join(directory, f'{base_filename}_rect_coordinate.txt') 
-    coordinateContent_str = json.dumps(coordinateContent, ensure_ascii=False)  
-    with open(annotation_filepath_coordinate, 'w', encoding="utf-8") as annotation_file:  
-        annotation_file.write(coordinateContent_str)  
-    coordinate_rect_table = CoordinateRectTable(picture_id=picture_id, rect_url=annotation_filepath_coordinate)
-    coordinate_rect_table.add_coordinate_rects()
-
-    annotation_filepath_yolo = os.path.join(directory, f'{base_filename}_rect_yolo.txt') 
-    yoloContent_clean = '\n'.join(line for line in yoloContent.splitlines() if line.strip())
-    with open(annotation_filepath_yolo, 'w', encoding="utf-8") as annotation_file:  
-        annotation_file.write(yoloContent_clean)  
-    yolo_rect = YoloRectTable(picture_id=picture_id, yolo_url=annotation_filepath_yolo)
-    yolo_rect.add_yolo_rect()
-    
-    return jsonify({'status': 'success'})  
-
-@app.route("/get_annotations", methods=['POST'])
-def get_annotations():
-    data = request.get_json(silent=True) or {}
-    picture_name = data.get('filename')
-    case_id = data.get('case_id')
-    picture_id = None
-
-    if picture_name:
-        picture_id = PictureTable.get_picture_id_by_name(picture_name=picture_name)
-
-    if not picture_id and case_id:
-        try:
-            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
-            if case_row:
-                if case_row.qptiff_name:
-                    picture_id = PictureTable.get_picture_id_by_name(picture_name=case_row.qptiff_name)
-                if not picture_id and case_row.qptiff_md5:
-                    picture_id = PictureTable.get_picture_id_by_name(picture_name=f"{case_row.qptiff_md5}.qptiff")
-        except Exception as e:
-            logger.warning(f"Error querying case in get_annotations: {e}")
-
-    file_path = None
-    if picture_id:
-        file_path = CoordinateRectTable.get_rect_url_by_picture_id(picture_id=picture_id)
-
-    if file_path and os.path.exists(file_path):
-        with open(file_path, "r", encoding="utf-8") as file:
-            data_content = json.load(file)
-        coordinates = [item['coordinate'] for item in data_content]  
-        labels = [item['label'] for item in data_content]
-        return jsonify({"status": "success", "content": coordinates, "labels": labels}), 200
-    else:
-        return jsonify({"status": "failed", "message": "未存在当前文件对应的矩形数据"}), 404
-
-@app.route("/submit_polygons", methods=['POST'])
-def submit_polygons():
-    if 'data' not in request.form:
-        return jsonify({"status": "error", "message": "Missing fields"}), 400
-    file = request.files.get('file')
-    data_str = request.form['data']
-    payload = json.loads(data_str)
-    filename = payload.get('filename')
-    case_id = payload.get('case_id')
-
-    if case_id and (not filename or filename.startswith('default') or filename.startswith('workflow_case_')):
-        try:
-            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
-            if case_row and case_row.qptiff_name:
-                filename = case_row.qptiff_name
-        except Exception:
-            pass
-
-    polygons = payload.get('polygons', [])
-    width = payload.get('width', 1000)
-    height = payload.get('height', 1000)
-    directory = get_date_and_makedir()
-    target_filename = filename if filename else "image.png"
-    base_filename = os.path.splitext(target_filename)[0]
-    picture_url = os.path.join(directory, target_filename)
-
-    if file:
-        try:
-            file.save(picture_url)
-        except Exception as e:
-            logger.warning(f"Error saving uploaded file in submit_polygons: {e}")
-
-    picture_table = PictureTable(picture_name=target_filename, picture_url=picture_url)
-    picture_id = picture_table.add_picture()
-    
-    polygons_path_coordinate = os.path.join(directory, f'{base_filename}_polygons_coordinate.txt')
-    with open(polygons_path_coordinate, 'w', encoding="utf-8") as polygons_file:  
-        polygons_file.write(json.dumps(polygons, ensure_ascii=False, indent=4))
-
-    coordinate_polygons = CoordinatePolygonsTable(picture_id=picture_id, polygons_url=polygons_path_coordinate)
-    coordinate_polygons.add_coordinate_polygons()
-
-    return jsonify({"status": "success", "content": "end get successfully"}), 200
-
-@app.route("/show_polygons", methods=['POST'])
-def show_polygons():
-    data = request.get_json(silent=True) or {}
-    picture_name = data.get('filename')
-    case_id = data.get('case_id')
-    picture_id = None
-
-    if picture_name:
-        picture_id = PictureTable.get_picture_id_by_name(picture_name=picture_name)
-
-    if not picture_id and case_id:
-        try:
-            case_row = QptiffWorkflowCaseTable.query.get(int(case_id))
-            if case_row:
-                if case_row.qptiff_name:
-                    picture_id = PictureTable.get_picture_id_by_name(picture_name=case_row.qptiff_name)
-                if not picture_id and case_row.qptiff_md5:
-                    picture_id = PictureTable.get_picture_id_by_name(picture_name=f"{case_row.qptiff_md5}.qptiff")
-        except Exception as e:
-            logger.warning(f"Error looking up case in show_polygons: {e}")
-
-    file_path = None
-    if picture_id:
-        file_path = CoordinatePolygonsTable.get_polygons_url_by_picture_id(picture_id=picture_id)
-
-    if file_path and os.path.exists(file_path):
-        with open(file_path, "r", encoding="utf-8") as file:
-            data_content = json.load(file)
-        coordinates = [item['coordinate'] for item in data_content]  
-        labels = [item['label'] for item in data_content]  
-        return jsonify({"status": "success", "content": coordinates, "labels": labels}), 200
-    else:
-        return jsonify({"status": "failed", "message": "未存在当前文件对应的多边形数据"}), 404
-
 @app.route('/imgRectDetect', methods=['POST'])
 def img_rect_detect():
     if 'file' not in request.files or 'data' not in request.form:
@@ -3219,7 +3154,10 @@ def _annotation_audit_save(case_id, payload, reason=""):
     db.session.flush()
 
     now = datetime.utcnow()
-    for row in audit_annotation.region_stat_rows(current, case_id, version):
+    # 规则不可用时传 None：区域表的 abnormal_cell_count / rule_version 写 NULL，
+    # 保持「未判定」与「0 个异常细胞」可区分
+    probe_rule = _probe_rule_for_case(case_row)
+    for row in audit_annotation.region_stat_rows(current, case_id, version, probe_rule):
         db.session.add(QptiffCaseRegionStat(created_at=now, **row))
 
     return {"version": version, "unchanged": False, "changes": len(changes), "batch_id": batch_id}
@@ -3542,6 +3480,7 @@ AUDIT_ANNOTATION_ACTION_LABELS = {
 
 AUDIT_META_ACTION_LABELS = {
     "audit_export": "导出审计日志",
+    "statistics_export": "导出统计报表",
 }
 
 AUDIT_TARGET_LABELS = {
@@ -3591,6 +3530,9 @@ def _audit_action_label(category, action, target_type=None):
             return "{}{}".format(label, target)
         return label
     if category == "audit":
+        # 历史数据：统计导出曾复用 audit_export，靠 target_type 区分
+        if action == "audit_export" and target_type == "statistics":
+            return "导出统计报表"
         return AUDIT_META_ACTION_LABELS.get(action, action)
     return action
 
@@ -3611,11 +3553,11 @@ def _parse_query_dt(value, end_of_day=False):
             parsed = datetime.strptime(text, "%Y-%m-%d")
             if end_of_day:
                 parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
-            parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+            parsed = parsed.replace(tzinfo=LOCAL_TZ)
         else:
             parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+                parsed = parsed.replace(tzinfo=LOCAL_TZ)
     except ValueError:
         raise ValueError("时间参数无法解析：{}".format(text))
     return parsed.astimezone(timezone.utc).replace(tzinfo=None)
@@ -3658,7 +3600,7 @@ def _paginate(query, serializer, default_size=AUDIT_PAGE_SIZE_DEFAULT):
 def _local_text(value):
     if not value:
         return ""
-    return (value + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+    return (value + LOCAL_SHIFT).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _audit_row_dict(row, with_detail=False):
@@ -4143,6 +4085,514 @@ def qptiff_case_timeline(case_id):
 
 
 # ---------------------------------------------------------------------------
+# 探针字典与判读规则（F33 第二批 S2）
+#
+# 规则只增不改：调整判读条件 = 新增 rule_version，历史版本永久保留；
+# 启用新版本时同探针的其它版本自动停用，保证任一时刻至多一版生效。
+# 规则未配置 / 未启用 = 未判定，统计上不进阳性率分母，绝不默认阴性。
+# ---------------------------------------------------------------------------
+
+PROBE_ADMIN = require_roles({"admin"}, "仅管理员可维护探针与判读规则")
+
+PROBE_MATCH_LABELS = {
+    "code": "按探针编码匹配",
+    "name": "按探针名称匹配",
+    "type": "按探针类型匹配",
+    "type_ambiguous": "探针类型命中多条字典，无法确定规则",
+    "no_probe_dict": "探针字典为空",
+    "no_probe_match": "病例探针未登记在字典中",
+}
+
+PROBE_COMPARATORS = (">", ">=")
+PROBE_COMBINE_MODES = ("any", "all")
+
+
+def _probe_dict_snapshot(row):
+    if row is None:
+        return None
+    return {
+        "probe_code": row.probe_code,
+        "probe_name": row.probe_name,
+        "probe_type": row.probe_type,
+        "normal_signal": row.normal_signal,
+        "enabled": bool(row.enabled),
+        "sort_order": row.sort_order,
+        "note": row.note,
+    }
+
+
+def _probe_rule_snapshot(row):
+    if row is None:
+        return None
+    return {
+        "probe_code": row.probe_code,
+        "rule_version": row.rule_version,
+        "cell_red_min": row.cell_red_min,
+        "cell_green_min": row.cell_green_min,
+        "cell_yellow_min": row.cell_yellow_min,
+        "region_abnormal_ratio": (
+            float(row.region_abnormal_ratio) if row.region_abnormal_ratio is not None else None
+        ),
+        "region_comparator": row.region_comparator,
+        "case_combine": row.case_combine,
+        "enabled": bool(row.enabled),
+        "effective_from": _isoformat_utc(row.effective_from) if row.effective_from else None,
+        "reason": row.reason,
+    }
+
+
+def _probe_rule_json(row):
+    data = _probe_rule_snapshot(row) or {}
+    data.update({
+        "id": row.id,
+        "created_by": row.created_by or "",
+        "created_at": _isoformat_utc(row.created_at) if row.created_at else None,
+    })
+    return data
+
+
+def _match_probe_row(rows, probe_name, probe_type):
+    """在给定的字典行里匹配病例探针。只认精确匹配（忽略大小写），不做模糊猜测。"""
+    folded_name = (probe_name or "").strip().casefold()
+    folded_type = (probe_type or "").strip().casefold()
+
+    if folded_name:
+        for row in rows:
+            if (row.probe_code or "").strip().casefold() == folded_name:
+                return row, "code"
+        for row in rows:
+            if (row.probe_name or "").strip().casefold() == folded_name:
+                return row, "name"
+
+    if folded_type:
+        hits = [row for row in rows if (row.probe_type or "").strip().casefold() == folded_type]
+        if len(hits) == 1:
+            return hits[0], "type"
+        if len(hits) > 1:
+            return None, "type_ambiguous"
+
+    return None, "no_probe_match"
+
+
+def _match_probe_dict(probe_name, probe_type):
+    rows = QptiffProbeDict.query.filter_by(enabled=1).all()
+    if not rows:
+        return None, "no_probe_dict"
+    return _match_probe_row(rows, probe_name, probe_type)
+
+
+def _active_probe_rule(probe_code, at=None):
+    if not probe_code:
+        return None
+    moment = at or datetime.utcnow()
+    return (
+        QptiffProbeRule.query
+        .filter(QptiffProbeRule.probe_code == probe_code)
+        .filter(QptiffProbeRule.enabled == 1)
+        .filter(db.or_(
+            QptiffProbeRule.effective_from.is_(None),
+            QptiffProbeRule.effective_from <= moment,
+        ))
+        .order_by(QptiffProbeRule.rule_version.desc())
+        .first()
+    )
+
+
+def _probe_rule_for_case(case_row):
+    """病例当前生效的规则。任何异常都退化为 None（未判定），不能挡住标注保存。"""
+    try:
+        probe, _reason = _match_probe_dict(
+            getattr(case_row, "probe_name", ""), getattr(case_row, "probe_type", "")
+        )
+        if probe is None:
+            return None
+        return _active_probe_rule(probe.probe_code)
+    except Exception as exc:  # 表缺失 / 库异常时不影响标注保存
+        logger.warning("获取探针规则失败，按未判定处理：%s", exc)
+        return None
+
+
+def _probe_history_json(raw):
+    """历史表的 before / after。空值必须返回 None，不能返回 {}。"""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_probe_history(probe_code, rule_version, action, before, after, reason):
+    db.session.add(QptiffProbeRuleHistory(
+        probe_code=(probe_code or "")[:64],
+        rule_version=rule_version,
+        action=(action or "update")[:16],
+        before_json=json.dumps(before, ensure_ascii=False) if before is not None else None,
+        after_json=json.dumps(after, ensure_ascii=False) if after is not None else None,
+        operator_username=(session.get("qptiff_username") or "")[:45] or None,
+        reason=(reason or "").strip() or None,
+        occurred_at=datetime.utcnow(),
+    ))
+
+
+def _probe_int_field(payload, key, label, required=False):
+    value = payload.get(key)
+    if value is None or str(value).strip() == "":
+        if required:
+            raise ValueError("{}不能为空".format(label))
+        return None
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError("{}必须是整数".format(label))
+    if number < 0:
+        raise ValueError("{}不能为负数".format(label))
+    return number
+
+
+def _probe_effective_from(payload):
+    """前端 datetime-local 值 -> UTC naive。带时区的按 UTC 换算，不带时区的按 UTC 处理。"""
+    text = (payload.get("effective_from") or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("生效时间格式不正确")
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def _probe_disable_others(probe_code, keep_rule_id, reason=""):
+    """启用某版本时停用同探针其它版本，保证至多一版生效。
+
+    自动停用同样要留痕：不写历史的话，事后只看规则表无法知道旧版本
+    是谁、什么时候、因为什么被停掉的。
+    """
+    others = (
+        QptiffProbeRule.query
+        .filter(
+            QptiffProbeRule.probe_code == probe_code,
+            QptiffProbeRule.id != keep_rule_id,
+            QptiffProbeRule.enabled == 1,
+        )
+        .all()
+    )
+    for other in others:
+        before = _probe_rule_snapshot(other)
+        other.enabled = 0
+        db.session.flush()
+        _write_probe_history(
+            probe_code, other.rule_version, "disable_auto",
+            before, _probe_rule_snapshot(other),
+            reason or "启用其它版本，自动停用本版本",
+        )
+    return len(others)
+
+
+@app.route('/api/qptiff_probe/catalog', methods=['GET'])
+@PROBE_ADMIN
+def qptiff_probe_catalog():
+    """探针字典 + 各探针全部规则版本 + 病例用量。空字典返回空数组，不报错。"""
+    probes = (
+        QptiffProbeDict.query
+        .order_by(QptiffProbeDict.sort_order.asc(), QptiffProbeDict.probe_code.asc())
+        .all()
+    )
+    rules_by_code = {}
+    active_by_code = {}
+    rule_rows = (
+        QptiffProbeRule.query
+        .order_by(QptiffProbeRule.probe_code.asc(), QptiffProbeRule.rule_version.desc())
+        .all()
+    )
+    for rule in rule_rows:
+        rules_by_code.setdefault(rule.probe_code, []).append(_probe_rule_json(rule))
+        if rule.enabled and rule.probe_code not in active_by_code:
+            active_by_code[rule.probe_code] = rule.id
+
+    # 病例用量：同一套匹配规则算「这个探针能管到多少病例」
+    usage = {}
+    enabled_rows = [row for row in probes if row.enabled]
+    if enabled_rows:
+        combos = (
+            db.session.query(
+                QptiffWorkflowCaseTable.probe_name,
+                QptiffWorkflowCaseTable.probe_type,
+                db.func.count(QptiffWorkflowCaseTable.case_id),
+            )
+            .group_by(QptiffWorkflowCaseTable.probe_name, QptiffWorkflowCaseTable.probe_type)
+            .all()
+        )
+        for probe_name, probe_type, count in combos:
+            matched, _how = _match_probe_row(enabled_rows, probe_name, probe_type)
+            if matched is not None:
+                usage[matched.probe_code] = usage.get(matched.probe_code, 0) + int(count or 0)
+
+    return jsonify({
+        "probes": [
+            dict(_probe_dict_snapshot(row), case_count=usage.get(row.probe_code, 0))
+            for row in probes
+        ],
+        "rules": rules_by_code,
+        "active_rule_ids": active_by_code,
+        "match_labels": PROBE_MATCH_LABELS,
+        "comparators": list(PROBE_COMPARATORS),
+        "combine_modes": list(PROBE_COMBINE_MODES),
+    })
+
+
+@app.route('/api/qptiff_probe/candidates', methods=['GET'])
+@PROBE_ADMIN
+def qptiff_probe_candidates():
+    """从病例表取探针名称 / 类型候选值，用于新增探针时选填。"""
+    names = [
+        row[0].strip()
+        for row in db.session.query(QptiffWorkflowCaseTable.probe_name).distinct().all()
+        if (row[0] or "").strip()
+    ]
+    types = [
+        row[0].strip()
+        for row in db.session.query(QptiffWorkflowCaseTable.probe_type).distinct().all()
+        if (row[0] or "").strip()
+    ]
+    return jsonify({"probe_names": sorted(set(names)), "probe_types": sorted(set(types))})
+
+
+@app.route('/api/qptiff_probe/dict', methods=['POST'])
+@PROBE_ADMIN
+def qptiff_probe_dict_save():
+    """新增或更新探针。改已有探针必须填原因；停用用 enabled=0，不提供删除。"""
+    payload = request.get_json(silent=True) or {}
+    probe_code = (payload.get("probe_code") or "").strip()
+    if not probe_code:
+        return jsonify({"error": "探针编码不能为空"}), 400
+    if len(probe_code) > 64:
+        return jsonify({"error": "探针编码不能超过 64 个字符"}), 400
+
+    reason = (payload.get("reason") or "").strip()
+    row = QptiffProbeDict.query.filter_by(probe_code=probe_code).first()
+    action = "create" if row is None else "update"
+    if action == "update" and not reason:
+        return jsonify({"error": "修改探针必须填写变更原因"}), 400
+
+    before = _probe_dict_snapshot(row)
+    if row is None:
+        row = QptiffProbeDict(probe_code=probe_code, created_at=datetime.utcnow())
+        row.created_by = (session.get("qptiff_username") or "")[:45] or None
+        db.session.add(row)
+
+    # 只有显式提交的字段才覆盖：前端局部保存（只改名）不会把类型 / 正常信号清空
+    for field, maxlen in (
+        ("probe_name", 128),
+        ("probe_type", 64),
+        ("normal_signal", 32),
+    ):
+        if field in payload:
+            setattr(row, field, (payload.get(field) or "").strip()[:maxlen] or None)
+    if "note" in payload:
+        row.note = (payload.get("note") or "").strip() or None
+    if "enabled" in payload:
+        row.enabled = 1 if payload.get("enabled") else 0
+    if "sort_order" in payload:
+        try:
+            row.sort_order = _probe_int_field(payload, "sort_order", "排序值") or 0
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+    row.updated_at = datetime.utcnow()
+
+    db.session.flush()
+    after = _probe_dict_snapshot(row)
+    _write_probe_history(probe_code, None, "dict_" + action, before, after, reason)
+    db.session.commit()
+    return jsonify({"ok": True, "action": action, "probe": dict(after, case_count=0)})
+
+
+def _probe_rule_payload(payload):
+    red_min = _probe_int_field(payload, "cell_red_min", "红点下限")
+    green_min = _probe_int_field(payload, "cell_green_min", "绿点下限")
+    yellow_min = _probe_int_field(payload, "cell_yellow_min", "黄点下限")
+    if red_min is None and green_min is None and yellow_min is None:
+        raise ValueError("至少配置一个颜色下限，否则规则无法判定任何细胞")
+
+    ratio_raw = payload.get("region_abnormal_ratio")
+    if ratio_raw is None or str(ratio_raw).strip() == "":
+        ratio = 0.5
+    else:
+        try:
+            ratio = float(str(ratio_raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError("异常细胞占比阈值必须是数字")
+        if not (0.0 <= ratio <= 1.0):
+            raise ValueError("异常细胞占比阈值必须在 0 ~ 1 之间")
+
+    comparator = (payload.get("region_comparator") or ">=").strip()
+    if comparator not in PROBE_COMPARATORS:
+        raise ValueError("比较符仅支持 > 或 >=")
+    combine = (payload.get("case_combine") or "any").strip().lower()
+    if combine not in PROBE_COMBINE_MODES:
+        raise ValueError("病例合成方式仅支持 any 或 all")
+
+    return {
+        "cell_red_min": red_min,
+        "cell_green_min": green_min,
+        "cell_yellow_min": yellow_min,
+        "region_abnormal_ratio": ratio,
+        "region_comparator": comparator,
+        "case_combine": combine,
+        "enabled": 1 if payload.get("enabled") else 0,
+        "effective_from": _probe_effective_from(payload),
+    }
+
+
+@app.route('/api/qptiff_probe/rules', methods=['POST'])
+@PROBE_ADMIN
+def qptiff_probe_rule_create():
+    """新增规则版本。规则不改旧版：同一探针版本号自动 +1。"""
+    payload = request.get_json(silent=True) or {}
+    probe_code = (payload.get("probe_code") or "").strip()
+    reason = (payload.get("reason") or "").strip()
+    if not probe_code:
+        return jsonify({"error": "探针编码不能为空"}), 400
+    if not reason:
+        return jsonify({"error": "新增规则必须填写变更原因"}), 400
+
+    probe = QptiffProbeDict.query.filter_by(probe_code=probe_code).first()
+    if probe is None:
+        return jsonify({"error": "探针 {} 不在字典中，请先新增探针".format(probe_code)}), 400
+
+    try:
+        values = _probe_rule_payload(payload)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    current_max = (
+        db.session.query(db.func.max(QptiffProbeRule.rule_version))
+        .filter(QptiffProbeRule.probe_code == probe_code)
+        .scalar()
+    )
+    version = int(current_max or 0) + 1
+
+    row = QptiffProbeRule(
+        probe_code=probe_code,
+        rule_version=version,
+        created_by=(session.get("qptiff_username") or "")[:45] or None,
+        created_at=datetime.utcnow(),
+        reason=reason,
+        **values
+    )
+    db.session.add(row)
+    db.session.flush()
+    after = _probe_rule_snapshot(row)
+    _write_probe_history(
+        probe_code, version, "create", None, after,
+        "{}（新建 v{}）".format(reason, version),
+    )
+    if row.enabled:
+        _probe_disable_others(
+            probe_code, row.id, "启用新建的 v{}，自动停用旧版本".format(version)
+        )
+    try:
+        db.session.commit()
+    except Exception as exc:  # 并发下可能撞 (probe_code, rule_version) 唯一键
+        db.session.rollback()
+        return jsonify({"error": "规则版本冲突，请刷新后重试：{}".format(exc)}), 409
+    return jsonify({"ok": True, "rule": _probe_rule_json(row)})
+
+
+@app.route('/api/qptiff_probe/rules/<int:rule_id>/toggle', methods=['POST'])
+@PROBE_ADMIN
+def qptiff_probe_rule_toggle(rule_id):
+    """启用 / 停用某个规则版本。启用时同探针其它版本自动停用。"""
+    payload = request.get_json(silent=True) or {}
+    reason = (payload.get("reason") or "").strip()
+    if not reason:
+        return jsonify({"error": "启用或停用规则必须填写原因"}), 400
+
+    row = QptiffProbeRule.query.filter_by(id=rule_id).first()
+    if row is None:
+        return jsonify({"error": "规则不存在"}), 404
+
+    enable = bool(payload.get("enabled"))
+    before = _probe_rule_snapshot(row)
+    if enable and row.enabled:
+        return jsonify({"error": "该版本已是启用状态"}), 400
+    if not enable and not row.enabled:
+        return jsonify({"error": "该版本已是停用状态"}), 400
+
+    row.enabled = 1 if enable else 0
+    db.session.flush()
+    after = _probe_rule_snapshot(row)
+    _write_probe_history(
+        row.probe_code, row.rule_version,
+        "enable" if enable else "disable", before, after, reason,
+    )
+    if row.enabled:
+        _probe_disable_others(
+            row.probe_code, row.id,
+            "启用 v{}，自动停用旧版本".format(row.rule_version),
+        )
+    db.session.commit()
+    return jsonify({"ok": True, "rule": _probe_rule_json(row)})
+
+
+@app.route('/api/qptiff_probe/history', methods=['GET'])
+@PROBE_ADMIN
+def qptiff_probe_history():
+    """规则 / 探针变更历史，最近 200 条。"""
+    probe_code = (request.args.get("probe_code") or "").strip()
+    query = QptiffProbeRuleHistory.query
+    if probe_code:
+        query = query.filter(QptiffProbeRuleHistory.probe_code == probe_code)
+    rows = (
+        query.order_by(
+            QptiffProbeRuleHistory.occurred_at.desc(),
+            QptiffProbeRuleHistory.id.desc(),
+        )
+        .limit(200)
+        .all()
+    )
+    return jsonify({
+        "items": [
+            {
+                "id": row.id,
+                "probe_code": row.probe_code,
+                "rule_version": row.rule_version,
+                "action": row.action,
+                "before": _probe_history_json(row.before_json),
+                "after": _probe_history_json(row.after_json),
+                "operator": row.operator_username or "",
+                "reason": row.reason or "",
+                "occurred_at": _isoformat_utc(row.occurred_at) if row.occurred_at else None,
+            }
+            for row in rows
+        ]
+    })
+
+
+@app.route('/api/qptiff_probe/case/<int:case_id>/rule', methods=['GET'])
+@PROBE_ADMIN
+def qptiff_probe_case_rule(case_id):
+    """排查用：这个病例当前会套哪条规则，没套上是为什么。"""
+    case_row = QptiffWorkflowCaseTable.query.filter_by(case_id=case_id).first()
+    if case_row is None:
+        return jsonify({"error": "病例不存在"}), 404
+    probe, how = _match_probe_dict(case_row.probe_name, case_row.probe_type)
+    rule = _active_probe_rule(probe.probe_code) if probe is not None else None
+    return jsonify({
+        "case_id": case_id,
+        "probe_name": case_row.probe_name or "",
+        "probe_type": case_row.probe_type or "",
+        "matched": probe is not None,
+        "match": how,
+        "match_label": PROBE_MATCH_LABELS.get(how, how),
+        "probe_code": probe.probe_code if probe is not None else None,
+        "rule": _probe_rule_json(rule) if rule is not None else None,
+    })
+
+
+# ---------------------------------------------------------------------------
 # 统计报表（P5）
 # ---------------------------------------------------------------------------
 
@@ -4165,7 +4615,64 @@ STAT_GRANULARITY_LABELS = {"day": "按日", "week": "按周", "month": "按月"}
 STAT_DEFAULT_DAYS = 30
 STAT_MAX_BUCKETS = 400
 STAT_SCOPE_NOTE = "统计范围为四个时点任一落入所选时段的病例（并满足探针、人员、信号筛选）"
+STAT_SCOPE_NOTE_SINGLE = (
+    "按「{label}」筛选命中病例（并满足探针、人员、信号筛选）；"
+    "四时点分布为该病例集在各时点的实际发生数量"
+)
 STAT_SIGNAL_LABELS = (("red", "红色"), ("green", "绿色"), ("yellow", "黄色"))
+
+# 时间口径：all 保持四时点任一命中的旧语义；指定后只按该时点过滤
+STAT_TIME_TYPE_TOKEN_LABELS = {
+    "all": "全部时点",
+    "submitted": "送检时间",
+    "detected": "检测完成时间",
+    "report_submitted": "报告提交时间",
+    "review_archived": "审核归档时间",
+}
+STAT_CARD_REPEAT_NOTE = "四个时点卡片可重复计数：同一病例在多个时点落入区间时会被多次统计，卡片之和大于命中病例数属正常。"
+
+
+def _stat_time_type():
+    """解析时间口径参数，非法值直接报错，避免静默退化成 all。"""
+    value = (request.args.get("time_type") or "all").strip().lower()
+    if value not in STAT_TIME_TYPE_TOKEN_LABELS:
+        raise ValueError(
+            "time_type 仅支持：{}".format(" / ".join(STAT_TIME_TYPE_TOKEN_LABELS))
+        )
+    return value
+
+
+def _stat_scope_note(time_type):
+    if time_type == "all":
+        return STAT_SCOPE_NOTE
+    return STAT_SCOPE_NOTE_SINGLE.format(label=STAT_TIME_TYPE_TOKEN_LABELS[time_type])
+
+
+def _stat_time_filter(query, time_type, start_utc, end_utc):
+    """按时间口径过滤：all 用 OR，指定时点只过滤该列。"""
+    if time_type == "all":
+        return query.filter(db.or_(*[
+            db.and_(column.isnot(None), column >= start_utc, column <= end_utc)
+            for column in STAT_FEATURE_COLUMNS.values()
+        ]))
+    column = STAT_FEATURE_COLUMNS[time_type]
+    return query.filter(column.isnot(None), column >= start_utc, column <= end_utc)
+
+
+def _stat_actor_time_event_filter(query, username, time_type):
+    """按「谁确认了某个时点」过滤；数据在 qptiff_case_time_event，不额外加病例表列。"""
+    if not username:
+        return query
+    exists = (
+        db.session.query(QptiffCaseTimeEvent.case_id)
+        .filter(
+            QptiffCaseTimeEvent.case_id == QptiffWorkflowCaseTable.case_id,
+            QptiffCaseTimeEvent.time_type == time_type,
+            QptiffCaseTimeEvent.operator_username == username,
+        )
+        .exists()
+    )
+    return query.filter(exists)
 
 
 def _apply_signal_color_filter(query, signal_color):
@@ -4204,20 +4711,20 @@ def _statistics_range():
     start_utc = _parse_query_dt(request.args.get("start"))
     end_utc = _parse_query_dt(request.args.get("end"), end_of_day=True)
     defaulted = False
-    now_local = datetime.utcnow() + timedelta(hours=8)
+    now_local = datetime.utcnow() + LOCAL_SHIFT
 
     if end_utc is None:
         end_local = now_local.replace(hour=23, minute=59, second=59, microsecond=0)
         defaulted = True
     else:
-        end_local = end_utc + timedelta(hours=8)
+        end_local = end_utc + LOCAL_SHIFT
     if start_utc is None:
         start_local = (now_local - timedelta(days=STAT_DEFAULT_DAYS - 1)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         defaulted = True
     else:
-        start_local = start_utc + timedelta(hours=8)
+        start_local = start_utc + LOCAL_SHIFT
 
     if start_local > end_local:
         raise ValueError("开始时间不能晚于结束时间")
@@ -4266,14 +4773,25 @@ def _stat_bucket_cursor(start_local, end_local, granularity):
     for cursor in cursors:
         key = _stat_bucket_key(datetime(cursor.year, cursor.month, cursor.day), granularity)
         buckets.append((cursor, key, _stat_bucket_label(key, granularity)))
+    # 跨年时 W01 会重复出现（2025-W01 与 2026-W01 都显示 W01），补年份区分
+    if granularity == "week" and len({item[0].isocalendar()[0] for item in buckets}) > 1:
+        buckets = [(cursor, key, key) for cursor, key, _label in buckets]
     return buckets
+
+
+def _like_contains(column, keyword):
+    """LIKE 包含匹配；转义 % _ \\，避免用户输入被当成通配符（如 100% 会匹配全部）。"""
+    escaped = (
+        keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    return column.like("%{}%".format(escaped), escape="\\")
 
 
 def _statistics_scope_query():
     query = _workflow_case_query_for_current_user()
     probe_name = (request.args.get("probe_name") or "").strip()
     if probe_name:
-        query = query.filter(QptiffWorkflowCaseTable.probe_name.like("%{}%".format(probe_name)))
+        query = query.filter(_like_contains(QptiffWorkflowCaseTable.probe_name, probe_name))
     probe_type = (request.args.get("probe_type") or "").strip()
     if probe_type:
         query = query.filter(QptiffWorkflowCaseTable.probe_type == probe_type)
@@ -4284,6 +4802,18 @@ def _statistics_scope_query():
         value = (request.args.get(key) or "").strip()
         if value:
             query = query.filter(column == value)
+    # 检测确认人 / 判读人员：读的是同一份数据（时点事件 detect 的操作人）。
+    # 两者同时填不同人时条件不可能同时成立，提前报错，避免静默返回 0 条。
+    detector = (request.args.get("detector") or "").strip()
+    judge = (request.args.get("judge") or "").strip()
+    if detector and judge and detector != judge:
+        raise ValueError(
+            "判读人员当前与检测确认人等价（均为「检测完成」的确认人），"
+            "请只填写其中一项"
+        )
+    actor = detector or judge
+    if actor:
+        query = _stat_actor_time_event_filter(query, actor, "detect")
     signal_color = (request.args.get("signal_color") or "").strip()
     if signal_color:
         query = _apply_signal_color_filter(query, signal_color)
@@ -4295,6 +4825,7 @@ def _statistics_collect():
     granularity = (request.args.get("granularity") or "day").strip().lower()
     if granularity not in STAT_GRANULARITIES:
         raise ValueError("granularity 仅支持 day / week / month")
+    time_type = _stat_time_type()
 
     start_local, end_local, defaulted = _statistics_range()
     buckets = _stat_bucket_cursor(start_local, end_local, granularity)
@@ -4305,16 +4836,11 @@ def _statistics_collect():
             )
         )
 
-    start_utc = start_local - timedelta(hours=8)
-    end_utc = end_local - timedelta(hours=8)
-    in_range = [
-        db.and_(column.isnot(None), column >= start_utc, column <= end_utc)
-        for column in STAT_FEATURE_COLUMNS.values()
-    ]
+    start_utc = start_local - LOCAL_SHIFT
+    end_utc = end_local - LOCAL_SHIFT
 
     scope = (
-        _statistics_scope_query()
-        .filter(db.or_(*in_range))
+        _stat_time_filter(_statistics_scope_query(), time_type, start_utc, end_utc)
         .with_entities(
             QptiffWorkflowCaseTable.case_id.label("case_id"),
             QptiffWorkflowCaseTable.probe_name.label("probe_name"),
@@ -4339,12 +4865,14 @@ def _statistics_collect():
             item[feature] = 0
         bucket_rows[key] = item
 
+    # 时间口径只决定「命中哪些病例」；四时点分布仍按该病例集的实际发生时点统计，
+    # 否则指定口径后其余三张卡片恒为 0，看起来像数据丢失。
     for row in rows:
         for feature, _ in STAT_TIME_FEATURES:
             value = getattr(row, feature)
             if not value or value < start_utc or value > end_utc:
                 continue
-            local = value + timedelta(hours=8)
+            local = value + LOCAL_SHIFT
             key = _stat_bucket_key(local, granularity)
             if key in bucket_rows:
                 bucket_rows[key][feature] += 1
@@ -4376,6 +4904,8 @@ def _statistics_collect():
 
     signal_totals = {"red": 0, "green": 0, "yellow": 0}
     cases_with_annotation = 0
+    cell_total = 0
+    cells_without_signal = 0
     if case_count:
         latest = (
             db.session.query(
@@ -4394,6 +4924,8 @@ def _statistics_collect():
                 db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_green), 0),
                 db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_yellow), 0),
                 db.func.count(db.func.distinct(QptiffCaseRegionStat.case_id)),
+                db.func.coalesce(db.func.sum(QptiffCaseRegionStat.cell_count), 0),
+                db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_abnormal), 0),
             )
             .join(
                 latest,
@@ -4410,6 +4942,8 @@ def _statistics_collect():
             "yellow": int(summed[2] or 0),
         }
         cases_with_annotation = int(summed[3] or 0)
+        cell_total = int(summed[4] or 0)
+        cells_without_signal = int(summed[5] or 0)
 
     signal_total = sum(signal_totals.values())
     signals = {
@@ -4423,7 +4957,13 @@ def _statistics_collect():
         },
         "cases_with_annotation": cases_with_annotation,
         "cases_without_annotation": case_count - cases_with_annotation,
+        "cells": cell_total,
+        "cells_without_signal": cells_without_signal,
+        "cells_by_case": (
+            round(cell_total / cases_with_annotation, 2) if cases_with_annotation else 0
+        ),
         "basis": "取每个病例最新 snapshot_version 的区域统计求和",
+        "cells_basis": "细胞数按标签解析，未含人工计数调整。",
     }
 
     return {
@@ -4434,16 +4974,25 @@ def _statistics_collect():
             "end_local": end_local.strftime("%Y-%m-%d %H:%M:%S"),
             "granularity": granularity,
             "granularity_label": STAT_GRANULARITY_LABELS[granularity],
+            "time_type": time_type,
+            "time_type_label": STAT_TIME_TYPE_TOKEN_LABELS[time_type],
             "defaulted": defaulted,
             "bucket_count": len(buckets),
         },
         "scope": {
             "case_count": case_count,
             "role": get_qptiff_session_role(),
-            "note": STAT_SCOPE_NOTE,
+            "note": _stat_scope_note(time_type),
+            "time_type": time_type,
+            "time_type_label": STAT_TIME_TYPE_TOKEN_LABELS[time_type],
+            "card_note": STAT_CARD_REPEAT_NOTE,
+            "judge_equivalent_to_detector": True,
             "filters": {
                 key: request.args.get(key, "")
-                for key in ("probe_name", "probe_type", "signal_color", "doctor", "reviewer")
+                for key in (
+                    "probe_name", "probe_type", "signal_color",
+                    "doctor", "reviewer", "detector", "judge",
+                )
             },
         },
         "time_features": [
@@ -4475,6 +5024,7 @@ def _statistics_export_rows(data):
         ["概要", "统计时段", "开始（本地 UTC+8）", data["range"]["start_local"], ""],
         ["概要", "统计时段", "结束（本地 UTC+8）", data["range"]["end_local"], ""],
         ["概要", "统计时段", "粒度", data["range"]["granularity_label"], ""],
+        ["概要", "统计时段", "时间口径", data["range"]["time_type_label"], ""],
         ["概要", "统计范围", "命中病例", data["scope"]["case_count"], ""],
     ]
     for feature, label in STAT_TIME_FEATURES:
@@ -4492,6 +5042,14 @@ def _statistics_export_rows(data):
             _ratio_text(data["signals"]["ratio"][key]),
         ])
     rows.append(["信号分布", "合计", "信号点数", data["signals"]["total"], ""])
+    rows.append(["细胞计数", "全部区域", "细胞数（标签解析）", data["signals"]["cells"], ""])
+    rows.append([
+        "细胞计数", "无荧光信号", "细胞数", data["signals"]["cells_without_signal"], "",
+    ])
+    rows.append([
+        "细胞计数", "覆盖情况", "已标注病例平均细胞数",
+        data["signals"]["cells_by_case"], "",
+    ])
     rows.append([
         "信号分布", "覆盖情况", "已标注病例", data["signals"]["cases_with_annotation"], "",
     ])
@@ -4502,10 +5060,9 @@ def _statistics_export_rows(data):
 
 
 @app.route('/api/qptiff_statistics/summary', methods=['GET'])
+@STAT_VIEW
 def qptiff_statistics_summary():
     """统计报表（需求 1）：时段量 / 探针分布 / 信号颜色分布。"""
-    if not require_qptiff_login():
-        return jsonify({"error": "Unauthorized"}), 401
     try:
         return jsonify(_statistics_collect())
     except ValueError as exc:
@@ -4513,10 +5070,9 @@ def qptiff_statistics_summary():
 
 
 @app.route('/api/qptiff_statistics/export', methods=['GET'])
+@STAT_EXPORT
 def qptiff_statistics_export():
     """导出统计报表；导出动作写一条审计。"""
-    if not require_qptiff_login():
-        return jsonify({"error": "Unauthorized"}), 401
     fmt = (request.args.get("format") or "csv").lower()
     if fmt not in ("csv", "xlsx", "pdf"):
         return jsonify({"error": "format 仅支持 csv / xlsx / pdf"}), 400
@@ -4534,7 +5090,7 @@ def qptiff_statistics_export():
 
     if fmt == "csv":
         payload = audit_export.build_csv(headers, rows)
-        mimetype = "text/csv; charset=utf-8"
+        mimetype = "text/csv"
         download_name = filename + ".csv"
     elif fmt == "xlsx":
         payload = audit_export.build_xlsx(headers, rows, sheet_name="统计报表")
@@ -4549,8 +5105,9 @@ def qptiff_statistics_export():
                     session.get("qptiff_username") or "", get_qptiff_session_role() or ""
                 ),
                 "统计时段：{}".format(range_text),
+                "时间口径：{}".format(data["range"]["time_type_label"]),
                 "命中病例：{} 例".format(data["scope"]["case_count"]),
-                "口径：{}".format(STAT_SCOPE_NOTE),
+                "口径：{}".format(data["scope"]["note"]),
             ],
             headers,
             rows,
@@ -4562,7 +5119,7 @@ def qptiff_statistics_export():
         _write_audit(
             None,
             "audit",
-            "audit_export",
+            "statistics_export",
             target_type="statistics",
             target_id=fmt,
             after={
@@ -4593,6 +5150,135 @@ def qptiff_statistics_export():
 STAT_CASE_FEATURES = ("all", "submitted", "detected", "report_submitted",
                       "review_archived", "signals")
 
+STAT_CASE_STATUS_LABELS = {
+    "submitted": "已送检",
+    "doctor_done": "医生已完成",
+    "assigned_reviewer": "待审核",
+    "rejected_to_doctor": "已退回",
+    "reviewed": "已归档",
+}
+
+STAT_CASE_FEATURE_LABELS = {
+    "all": "全部命中",
+    "signals": "有信号点",
+    "submitted": "送检",
+    "detected": "检测完成",
+    "report_submitted": "报告提交",
+    "review_archived": "审核归档",
+}
+
+STAT_CASE_EXPORT_HEADERS = [
+    "病例号", "病理号", "患者姓名", "性别", "年龄", "探针名称", "探针类型", "状态",
+    "送检时间", "检测完成时间", "报告提交时间", "审核归档时间",
+    "细胞数", "红色信号", "绿色信号", "黄色信号", "无信号细胞", "报告",
+]
+
+
+def _stat_case_export_rows(case_rows, cell_totals):
+    rows = []
+    for row in case_rows:
+        totals = cell_totals.get(row.case_id) or {}
+        rows.append([
+            row.case_id,
+            row.pathology_no or "",
+            row.patient_name or "",
+            row.gender or "",
+            row.age or "",
+            row.probe_name or "",
+            row.probe_type or "",
+            STAT_CASE_STATUS_LABELS.get(row.status or "submitted", row.status or ""),
+            _local_text(row.submitted_at),
+            _local_text(row.detected_at),
+            _local_text(row.report_submitted_at),
+            _local_text(row.review_archived_at),
+            totals.get("cell_count", 0),
+            totals.get("signal_red", 0),
+            totals.get("signal_green", 0),
+            totals.get("signal_yellow", 0),
+            totals.get("signal_abnormal", 0),
+            "有" if row.workflow_pdf_path else "无",
+        ])
+    return rows
+
+
+def _stat_latest_region_stats(case_ids=None):
+    """每个病例最新版本的区域统计子查询；case_ids 为空时不额外过滤。"""
+    query = db.session.query(
+        QptiffAnnotationSnapshot.case_id.label("case_id"),
+        db.func.max(QptiffAnnotationSnapshot.version).label("version"),
+    )
+    if case_ids is not None:
+        query = query.filter(QptiffAnnotationSnapshot.case_id.in_(case_ids))
+    return query.group_by(QptiffAnnotationSnapshot.case_id).subquery()
+
+
+def _stat_cell_totals(case_ids):
+    """按病例聚合最新版本的细胞 / 信号计数，供明细导出使用。"""
+    if not case_ids:
+        return {}
+    latest = _stat_latest_region_stats(case_ids)
+    rows = (
+        db.session.query(
+            QptiffCaseRegionStat.case_id,
+            db.func.coalesce(db.func.sum(QptiffCaseRegionStat.cell_count), 0),
+            db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_red), 0),
+            db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_green), 0),
+            db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_yellow), 0),
+            db.func.coalesce(db.func.sum(QptiffCaseRegionStat.signal_abnormal), 0),
+        )
+        .join(
+            latest,
+            db.and_(
+                QptiffCaseRegionStat.case_id == latest.c.case_id,
+                QptiffCaseRegionStat.snapshot_version == latest.c.version,
+            ),
+        )
+        .group_by(QptiffCaseRegionStat.case_id)
+        .all()
+    )
+    return {
+        row[0]: {
+            "cell_count": int(row[1] or 0),
+            "signal_red": int(row[2] or 0),
+            "signal_green": int(row[3] or 0),
+            "signal_yellow": int(row[4] or 0),
+            "signal_abnormal": int(row[5] or 0),
+        }
+        for row in rows
+    }
+
+
+def _stat_cases_query(feature, start_utc, end_utc, time_type="all"):
+    """下钻列表与明细导出共用的病例查询。"""
+    query = _statistics_scope_query()
+    if feature == "all":
+        return _stat_time_filter(query, time_type, start_utc, end_utc)
+    if feature == "signals":
+        # 必须同样套时间口径与区间：卡片信号数已按时间过滤，
+        # 下钻若不过滤会列出历史病例，出现「卡片 0、清单一堆」。
+        # 用 EXISTS 而非先捞全库 case_id，避免病例数增长后 IN 列表膨胀。
+        latest = _stat_latest_region_stats()
+        has_signal = (
+            db.session.query(QptiffCaseRegionStat.case_id)
+            .join(
+                latest,
+                db.and_(
+                    QptiffCaseRegionStat.case_id == latest.c.case_id,
+                    QptiffCaseRegionStat.snapshot_version == latest.c.version,
+                ),
+            )
+            .filter(
+                QptiffCaseRegionStat.case_id == QptiffWorkflowCaseTable.case_id,
+                (QptiffCaseRegionStat.signal_red
+                 + QptiffCaseRegionStat.signal_green
+                 + QptiffCaseRegionStat.signal_yellow) > 0,
+            )
+            .exists()
+        )
+        return _stat_time_filter(query.filter(has_signal), time_type, start_utc, end_utc)
+    column = STAT_FEATURE_COLUMNS[feature]
+    return query.filter(column.isnot(None), column >= start_utc, column <= end_utc)
+
 
 def _stat_case_row_dict(case_row):
     """统计下钻列表用的精简字段：不含签名 base64、历史与切片元数据。"""
@@ -4616,17 +5302,41 @@ def _stat_case_row_dict(case_row):
     }
 
 
-@app.route('/api/qptiff_statistics/options', methods=['GET'])
-def qptiff_statistics_options():
-    """统计页三个可搜索下拉的候选值：探针名 / 检测医生 / 审核人。"""
-    if not require_qptiff_login():
-        return jsonify({"error": "Unauthorized"}), 401
+def _dedupe_folded(values):
+    """按 strip + casefold 归一化去重；保留首次出现的原写法，并返回疑似重复分组。"""
+    groups = {}
+    for raw in values:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        groups.setdefault(text.casefold(), []).append(text)
+    unique = []
+    duplicates = []
+    for items in groups.values():
+        distinct = []
+        for item in items:
+            if item not in distinct:
+                distinct.append(item)
+        unique.append(distinct[0])
+        if len(distinct) > 1:
+            duplicates.append(distinct)
+    unique.sort()
+    duplicates.sort()
+    return unique, duplicates
 
-    probe_names = sorted({
-        (row[0] or "").strip()
-        for row in db.session.query(QptiffWorkflowCaseTable.probe_name).distinct().all()
-        if (row[0] or "").strip()
-    })
+
+@app.route('/api/qptiff_statistics/options', methods=['GET'])
+@STAT_VIEW
+def qptiff_statistics_options():
+    """统计页可搜索下拉的候选值；探针值归一化去重并标记疑似重复。"""
+    probe_names, name_dupes = _dedupe_folded(
+        row[0] for row in
+        db.session.query(QptiffWorkflowCaseTable.probe_name).distinct().all()
+    )
+    probe_types, type_dupes = _dedupe_folded(
+        row[0] for row in
+        db.session.query(QptiffWorkflowCaseTable.probe_type).distinct().all()
+    )
 
     role_users = {"doctor": set(), "reviewer": set()}
     for username, role_code in db.session.query(
@@ -4643,19 +5353,38 @@ def qptiff_statistics_options():
             value = (row[0] or "").strip()
             if value:
                 role_users[key].add(value)
+    # 检测确认人：时点事件里确认过 detect 的操作人
+    for row in (
+        db.session.query(QptiffCaseTimeEvent.operator_username)
+        .filter(QptiffCaseTimeEvent.time_type == "detect")
+        .distinct()
+        .all()
+    ):
+        value = (row[0] or "").strip()
+        if value:
+            role_users["doctor"].add(value)
+
+    detectors = sorted(role_users["doctor"])
+    probe_duplicates = (
+        [{"kind": "name", "values": items} for items in name_dupes]
+        + [{"kind": "type", "values": items} for items in type_dupes]
+    )
 
     return jsonify({
         "probe_names": probe_names,
+        "probe_types": probe_types,
+        "probe_duplicates": probe_duplicates,
         "doctors": sorted(role_users["doctor"]),
         "reviewers": sorted(role_users["reviewer"]),
+        "detectors": detectors,
+        "judges": detectors,
     })
 
 
 @app.route('/api/qptiff_statistics/cases', methods=['GET'])
+@STAT_VIEW
 def qptiff_statistics_cases():
     """统计卡片下钻：按统计口径返回对应病例列表。"""
-    if not require_qptiff_login():
-        return jsonify({"error": "Unauthorized"}), 401
     feature = (request.args.get("feature") or "all").strip().lower()
     if feature not in STAT_CASE_FEATURES:
         return jsonify({
@@ -4664,50 +5393,12 @@ def qptiff_statistics_cases():
 
     try:
         start_local, end_local, _defaulted = _statistics_range()
+        time_type = _stat_time_type()
+        start_utc = start_local - LOCAL_SHIFT
+        end_utc = end_local - LOCAL_SHIFT
+        query = _stat_cases_query(feature, start_utc, end_utc, time_type)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    start_utc = start_local - timedelta(hours=8)
-    end_utc = end_local - timedelta(hours=8)
-
-    query = _statistics_scope_query()
-    if feature == "all":
-        query = query.filter(db.or_(*[
-            db.and_(column.isnot(None), column >= start_utc, column <= end_utc)
-            for column in STAT_FEATURE_COLUMNS.values()
-        ]))
-    elif feature == "signals":
-        latest = (
-            db.session.query(
-                QptiffCaseRegionStat.case_id.label("case_id"),
-                db.func.max(QptiffCaseRegionStat.snapshot_version).label("version"),
-            )
-            .group_by(QptiffCaseRegionStat.case_id)
-            .subquery()
-        )
-        signal_ids = [
-            row[0] for row in
-            db.session.query(QptiffCaseRegionStat.case_id)
-            .join(
-                latest,
-                db.and_(
-                    QptiffCaseRegionStat.case_id == latest.c.case_id,
-                    QptiffCaseRegionStat.snapshot_version == latest.c.version,
-                ),
-            )
-            .filter(
-                (QptiffCaseRegionStat.signal_red
-                 + QptiffCaseRegionStat.signal_green
-                 + QptiffCaseRegionStat.signal_yellow) > 0
-            )
-            .distinct()
-            .all()
-        ]
-        query = query.filter(QptiffWorkflowCaseTable.case_id.in_(signal_ids or [0]))
-    else:
-        column = STAT_FEATURE_COLUMNS[feature]
-        query = query.filter(
-            column.isnot(None), column >= start_utc, column <= end_utc
-        )
 
     sort = (request.args.get("sort") or "case_id:desc").lower()
     query = query.order_by(
@@ -4716,12 +5407,142 @@ def qptiff_statistics_cases():
         else QptiffWorkflowCaseTable.case_id.desc()
     )
     result = _paginate(query, _stat_case_row_dict, default_size=20)
+    # 当前页的细胞 / 信号计数：卡片点进来要能看到数字来源，不能只有病例信息
+    page_totals = _stat_cell_totals([item["case_id"] for item in result["items"]])
+    for item in result["items"]:
+        totals = page_totals.get(item["case_id"]) or {}
+        item["cells"] = totals.get("cell_count", 0)
+        item["signals"] = (
+            totals.get("signal_red", 0)
+            + totals.get("signal_green", 0)
+            + totals.get("signal_yellow", 0)
+        )
+        item["signals_without"] = totals.get("signal_abnormal", 0)
     result["feature"] = feature
     result["range"] = {
         "start_local": start_local.strftime("%Y-%m-%d %H:%M:%S"),
         "end_local": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+        "time_type": time_type,
+        "time_type_label": STAT_TIME_TYPE_TOKEN_LABELS[time_type],
     }
     return jsonify(result)
+
+
+@app.route('/api/qptiff_statistics/cases/export', methods=['GET'])
+@STAT_EXPORT
+def qptiff_statistics_cases_export():
+    """导出统计口径下的病例明细；与 /cases 共用 _stat_cases_query，避免两套口径。"""
+    fmt = (request.args.get("format") or "csv").lower()
+    if fmt not in ("csv", "xlsx", "pdf"):
+        return jsonify({"error": "format 仅支持 csv / xlsx / pdf"}), 400
+    feature = (request.args.get("feature") or "all").strip().lower()
+    if feature not in STAT_CASE_FEATURES:
+        return jsonify({
+            "error": "feature 仅支持：{}".format("、".join(STAT_CASE_FEATURES))
+        }), 400
+    try:
+        start_local, end_local, _defaulted = _statistics_range()
+        time_type = _stat_time_type()
+        start_utc = start_local - LOCAL_SHIFT
+        end_utc = end_local - LOCAL_SHIFT
+        query = _stat_cases_query(feature, start_utc, end_utc, time_type)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    total = query.count()
+    limit = AUDIT_EXPORT_PDF_MAX_ROWS if fmt == "pdf" else AUDIT_EXPORT_MAX_ROWS
+    if total == 0:
+        return jsonify({"error": "当前条件没有可导出的病例"}), 404
+    if total > limit:
+        return jsonify({
+            "error": "命中 {} 例，超过 {} 导出的上限 {} 例，请缩小时间范围或增加筛选条件".format(
+                total, fmt.upper(), limit
+            )
+        }), 400
+
+    case_rows = query.order_by(QptiffWorkflowCaseTable.case_id.desc()).all()
+    cell_totals = _stat_cell_totals([row.case_id for row in case_rows])
+    rows = _stat_case_export_rows(case_rows, cell_totals)
+
+    stamp = _local_text(datetime.utcnow()).replace("-", "").replace(":", "").replace(" ", "_")
+    filename = "qptiff_statistics_cases_{}".format(stamp)
+    feature_label = STAT_CASE_FEATURE_LABELS.get(feature, feature)
+
+    note_lines = [
+        "导出时间：{}（本地 UTC+8）".format(_local_text(datetime.utcnow())),
+        "导出人：{}（{}）".format(
+            session.get("qptiff_username") or "", get_qptiff_session_role() or ""
+        ),
+        "统计时段：{} ~ {}（时间口径：{}）".format(
+            start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            end_local.strftime("%Y-%m-%d %H:%M:%S"),
+            STAT_TIME_TYPE_TOKEN_LABELS[time_type],
+        ),
+        "下钻口径：{}".format(feature_label),
+        "细胞数说明：取最新标注版本区域统计求和，人工计数调整不参与",
+        "数据安全：含患者姓名与病理号，请按院内数据安全要求保管",
+    ]
+
+    if fmt == "csv":
+        payload = audit_export.build_csv(
+            STAT_CASE_EXPORT_HEADERS, rows, note_lines=note_lines
+        )
+        mimetype = "text/csv"
+        download_name = filename + ".csv"
+    elif fmt == "xlsx":
+        payload = audit_export.build_xlsx(
+            STAT_CASE_EXPORT_HEADERS, rows, sheet_name="病例明细", note_lines=note_lines
+        )
+        mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        download_name = filename + ".xlsx"
+    else:
+        payload = audit_export.build_pdf(
+            "统计病例明细导出",
+            note_lines + ["病例数：{}".format(len(rows))],
+            STAT_CASE_EXPORT_HEADERS,
+            rows,
+        )
+        mimetype = "application/pdf"
+        download_name = filename + ".pdf"
+
+    try:
+        _write_audit(
+            None,
+            "audit",
+            "statistics_export",
+            target_type="statistics_case",
+            target_id=fmt,
+            after={
+                "format": fmt,
+                "rows": len(rows),
+                "feature": feature,
+                "range": {
+                    "start_local": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+                    "end_local": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+                    "time_type": time_type,
+                },
+                "filters": {
+                    key: request.args.get(key, "")
+                    for key in (
+                        "probe_name", "probe_type", "signal_color",
+                        "doctor", "reviewer", "detector", "judge",
+                    )
+                },
+            },
+            summary="导出统计病例明细 {} 例（{}）".format(len(rows), fmt.upper()),
+            reason="统计病例明细导出",
+        )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.error(f"写统计明细导出记录失败: {exc}")
+
+    return send_file(
+        BytesIO(payload),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=download_name,
+    )
 
 
 if __name__ == '__main__':  

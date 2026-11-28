@@ -49,22 +49,28 @@ def _column_name(index):
     return name
 
 
-def build_csv(headers, rows):
-    """CSV（UTF-8 BOM）。"""
+def build_csv(headers, rows, note_lines=None):
+    """CSV（UTF-8 BOM）；note_lines 以 # 前缀写在表头之前，Excel 打开不影响阅读。"""
     buffer = io.StringIO()
+    for line in note_lines or ():
+        text = _clean(line)
+        if text:
+            csv_writer(buffer, lineterminator="\r\n").writerow(["# " + text])
     csv_writer(buffer, lineterminator="\r\n").writerow([_clean(h) for h in headers])
     for row in rows:
         csv_writer(buffer, lineterminator="\r\n").writerow([_clean(cell) for cell in row])
     return b"\xef\xbb\xbf" + buffer.getvalue().encode("utf-8")
 
 
-def _sheet_xml(headers, rows):
+def _sheet_xml(headers, rows, note_lines=None):
+    notes = [_clean(line) for line in (note_lines or ()) if _clean(line)]
+    header_row = len(notes) + 1
     parts = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
         '<sheetViews><sheetView workbookViewId="0">'
-        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
-        "</sheetView></sheetViews>",
+        '<pane ySplit="{0}" topLeftCell="A{1}" activePane="bottomLeft" state="frozen"/>'
+        "</sheetView></sheetViews>".format(header_row, header_row + 1),
     ]
     widths = []
     for index, header in enumerate(headers):
@@ -79,16 +85,23 @@ def _sheet_xml(headers, rows):
         )
     parts.append("</cols><sheetData>")
 
-    parts.append('<row r="1">')
+    for offset, note in enumerate(notes, start=1):
+        parts.append(
+            '<row r="{0}"><c r="A{0}" t="inlineStr"><is><t>{1}</t></is></c></row>'.format(
+                offset, _xml_text(note)
+            )
+        )
+
+    parts.append('<row r="{}">'.format(header_row))
     for index, header in enumerate(headers):
         parts.append(
             '<c r="{}{}" s="1" t="inlineStr"><is><t>{}</t></is></c>'.format(
-                _column_name(index), 1, _xml_text(header)
+                _column_name(index), header_row, _xml_text(header)
             )
         )
     parts.append("</row>")
 
-    for row_index, row in enumerate(rows, start=2):
+    for row_index, row in enumerate(rows, start=header_row + 1):
         parts.append('<row r="{}">'.format(row_index))
         for column_index, value in enumerate(row):
             ref = "{}{}".format(_column_name(column_index), row_index)
@@ -108,8 +121,8 @@ def _sheet_xml(headers, rows):
     return "".join(parts)
 
 
-def build_xlsx(headers, rows, sheet_name="Sheet1"):
-    """最小可用 xlsx：单表、表头加粗底色、冻结首行。"""
+def build_xlsx(headers, rows, sheet_name="Sheet1", note_lines=None):
+    """最小可用 xlsx：单表、表头加粗底色、冻结表头行。"""
     sheet_name = re.sub(r"[\[\]:*?/\\]", "_", _clean(sheet_name))[:31] or "Sheet1"
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -165,7 +178,9 @@ def build_xlsx(headers, rows, sheet_name="Sheet1"):
         archive.writestr("xl/workbook.xml", workbook)
         archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
         archive.writestr("xl/styles.xml", styles)
-        archive.writestr("xl/worksheets/sheet1.xml", _sheet_xml(headers, rows))
+        archive.writestr(
+            "xl/worksheets/sheet1.xml", _sheet_xml(headers, rows, note_lines)
+        )
     return buffer.getvalue()
 
 

@@ -23,6 +23,8 @@ import hashlib
 import json
 import re
 
+import probe_rules
+
 SIGNAL_KEYS = ("red", "green", "yellow")
 
 SIGNAL_CN = {"red": "红", "green": "绿", "yellow": "黄"}
@@ -214,6 +216,8 @@ def _empty_region_bucket(name=""):
         "signal_yellow": 0,
         "signal_points": 0,
         "signal_abnormal": 0,
+        # 细胞颜色组合分布 {"2,1,0": 细胞数}，判读规则按它在应用层折算出异常细胞数
+        "cell_pattern_stats": {},
     }
 
 
@@ -299,6 +303,10 @@ def collect(state):
         if is_cell:
             region_stats["cell_features"] += 1
             region_stats["cell_count"] += parsed["cell_count"]
+            # 按标签里的「共 N 个细胞」加权，一个轮廓可能代表多个同型细胞
+            pattern_key = "{},{},{}".format(parsed["red"], parsed["green"], parsed["yellow"])
+            patterns = region_stats["cell_pattern_stats"]
+            patterns[pattern_key] = patterns.get(pattern_key, 0) + parsed["cell_count"]
             if not any(parsed[signal] for signal in SIGNAL_KEYS):
                 region_stats["signal_abnormal"] += parsed["cell_count"]
         else:
@@ -639,15 +647,21 @@ def build_changes(previous, current):
     return changes
 
 
-def region_stat_rows(collected, case_id, version):
+def region_stat_rows(collected, case_id, version, rule=None):
     """生成 qptiff_case_region_stat 的待插入行。
 
     表里只有 region_id（OpenLayers 区域 uid），没有区域名称列；
     区域名称保留在快照 JSON 与区域级审计记录里，避免为此改表。
+
+    rule 是当前生效的探针规则，可为 None。规则不可用时
+    abnormal_cell_count / rule_version 写 None（库里的 NULL），不写 0——
+    「未判定」与「0 个异常细胞」在统计口径上必须能区分开。
     """
     rows = []
     for region_id in sorted(collected["by_region"]):
         bucket = collected["by_region"][region_id]
+        patterns = bucket.get("cell_pattern_stats") or {}
+        judged = probe_rules.aggregate_region(patterns, rule, bucket["cell_count"])
         rows.append({
             "case_id": case_id,
             "snapshot_version": version,
@@ -657,5 +671,10 @@ def region_stat_rows(collected, case_id, version):
             "signal_green": bucket["signal_green"],
             "signal_yellow": bucket["signal_yellow"],
             "signal_abnormal": bucket["signal_abnormal"],
+            "cell_pattern_stats": (
+                json.dumps(patterns, ensure_ascii=False, sort_keys=True) if patterns else None
+            ),
+            "abnormal_cell_count": judged["abnormal_cells"],
+            "rule_version": judged["rule_version"],
         })
     return rows
