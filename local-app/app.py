@@ -4802,8 +4802,33 @@ def _statistics_scope_query():
         value = (request.args.get(key) or "").strip()
         if value:
             query = query.filter(column == value)
-    # 检测确认人 / 判读人员：读的是同一份数据（时点事件 detect 的操作人）。
-    # 两者同时填不同人时条件不可能同时成立，提前报错，避免静默返回 0 条。
+    
+    # 判读结果过滤 (阳性/阴性/未判定)
+    judgement_filter = (request.args.get("judgement") or "").strip()
+    if judgement_filter:
+        subq = (
+            db.session.query(db.func.max(QptiffCaseJudgement.id))
+            .filter(QptiffCaseJudgement.case_id == QptiffWorkflowCaseTable.case_id)
+            .correlate(QptiffWorkflowCaseTable)
+            .as_scalar()
+        )
+        if judgement_filter == "未判定":
+            # 不存在明确判为阴阳性的记录（未判定或空）
+            has_judgement = db.session.query(QptiffCaseJudgement.id).filter(
+                QptiffCaseJudgement.case_id == QptiffWorkflowCaseTable.case_id,
+                QptiffCaseJudgement.id == subq,
+                QptiffCaseJudgement.verdict != "未判定"
+            ).exists()
+            query = query.filter(~has_judgement)
+        else:
+            has_judgement = db.session.query(QptiffCaseJudgement.id).filter(
+                QptiffCaseJudgement.case_id == QptiffWorkflowCaseTable.case_id,
+                QptiffCaseJudgement.id == subq,
+                QptiffCaseJudgement.verdict == judgement_filter
+            ).exists()
+            query = query.filter(has_judgement)
+
+    # 检测确认人 / 判读人员
     detector = (request.args.get("detector") or "").strip()
     judge = (request.args.get("judge") or "").strip()
     if detector and judge and detector != judge:
@@ -4966,7 +4991,62 @@ def _statistics_collect():
         "cells_basis": "细胞数按标签解析，未含人工计数调整。",
     }
 
+    # 计算判读结果（阳性/阴性）与AI一致性、修改率
+    positive_cases = 0
+    negative_cases = 0
+    ai_match_count = 0
+    manual_modified_count = 0
+    cases_with_judgement = 0
+
+    if case_count > 0:
+        judgements = (
+            db.session.query(
+                QptiffCaseJudgement.case_id,
+                QptiffCaseJudgement.verdict,
+            )
+            .filter(QptiffCaseJudgement.case_id.in_(db.session.query(scope.c.case_id)))
+            .order_by(QptiffCaseJudgement.case_id, QptiffCaseJudgement.id.asc())
+            .all()
+        )
+
+        case_judgements = {}
+        for j in judgements:
+            case_judgements.setdefault(j.case_id, []).append(j.verdict)
+
+        for cid, verdicts in case_judgements.items():
+            cases_with_judgement += 1
+            ai_verdict = verdicts[0]
+            final_verdict = verdicts[-1]
+
+            if final_verdict == '阳性':
+                positive_cases += 1
+            elif final_verdict == '阴性':
+                negative_cases += 1
+
+            if final_verdict == ai_verdict:
+                ai_match_count += 1
+
+            if len(verdicts) > 1:
+                manual_modified_count += 1
+
+        modified_by_snapshot = (
+            db.session.query(QptiffAnnotationSnapshot.case_id)
+            .filter(QptiffAnnotationSnapshot.case_id.in_(db.session.query(scope.c.case_id)))
+            .group_by(QptiffAnnotationSnapshot.case_id)
+            .having(db.func.max(QptiffAnnotationSnapshot.version) > 1)
+            .subquery()
+        )
+        modified_by_snapshot_count = (
+            db.session.query(db.func.count(modified_by_snapshot.c.case_id)).scalar() or 0
+        )
+        manual_modified_count = max(manual_modified_count, modified_by_snapshot_count)
+
     return {
+        "quality": {
+            "ai_consistency_rate": ai_match_count / cases_with_judgement if cases_with_judgement else 0,
+            "manual_modification_rate": manual_modified_count / case_count if case_count else 0,
+            "basis": "一致性对比最初的 AI 结果与最终结果；修改率统计了改结论或增删改细胞点的病例。"
+        },
         "range": {
             "start": _isoformat_utc(start_utc),
             "end": _isoformat_utc(end_utc),
@@ -4981,6 +5061,8 @@ def _statistics_collect():
         },
         "scope": {
             "case_count": case_count,
+            "positive_cases": positive_cases,
+            "negative_cases": negative_cases,
             "role": get_qptiff_session_role(),
             "note": _stat_scope_note(time_type),
             "time_type": time_type,
@@ -5148,7 +5230,7 @@ def qptiff_statistics_export():
 
 
 STAT_CASE_FEATURES = ("all", "submitted", "detected", "report_submitted",
-                      "review_archived", "signals")
+                      "review_archived", "signals", "positive", "negative")
 
 STAT_CASE_STATUS_LABELS = {
     "submitted": "已送检",
@@ -5161,6 +5243,8 @@ STAT_CASE_STATUS_LABELS = {
 STAT_CASE_FEATURE_LABELS = {
     "all": "全部命中",
     "signals": "有信号点",
+    "positive": "阳性病例",
+    "negative": "阴性病例",
     "submitted": "送检",
     "detected": "检测完成",
     "report_submitted": "报告提交",
@@ -5253,29 +5337,43 @@ def _stat_cases_query(feature, start_utc, end_utc, time_type="all"):
     query = _statistics_scope_query()
     if feature == "all":
         return _stat_time_filter(query, time_type, start_utc, end_utc)
-    if feature == "signals":
-        # 必须同样套时间口径与区间：卡片信号数已按时间过滤，
-        # 下钻若不过滤会列出历史病例，出现「卡片 0、清单一堆」。
-        # 用 EXISTS 而非先捞全库 case_id，避免病例数增长后 IN 列表膨胀。
+    if feature in ("signals", "positive", "negative"):
         latest = _stat_latest_region_stats()
-        has_signal = (
-            db.session.query(QptiffCaseRegionStat.case_id)
-            .join(
-                latest,
-                db.and_(
-                    QptiffCaseRegionStat.case_id == latest.c.case_id,
-                    QptiffCaseRegionStat.snapshot_version == latest.c.version,
-                ),
+        if feature == "signals":
+            condition = (
+                db.session.query(QptiffCaseRegionStat.case_id)
+                .join(
+                    latest,
+                    db.and_(
+                        QptiffCaseRegionStat.case_id == latest.c.case_id,
+                        QptiffCaseRegionStat.snapshot_version == latest.c.version,
+                    ),
+                )
+                .filter(
+                    QptiffCaseRegionStat.case_id == QptiffWorkflowCaseTable.case_id,
+                    (QptiffCaseRegionStat.signal_red
+                     + QptiffCaseRegionStat.signal_green
+                     + QptiffCaseRegionStat.signal_yellow) > 0,
+                )
+                .exists()
             )
-            .filter(
-                QptiffCaseRegionStat.case_id == QptiffWorkflowCaseTable.case_id,
-                (QptiffCaseRegionStat.signal_red
-                 + QptiffCaseRegionStat.signal_green
-                 + QptiffCaseRegionStat.signal_yellow) > 0,
+        else:
+            target_verdict = "阳性" if feature == "positive" else "阴性"
+            subq = (
+                db.session.query(db.func.max(QptiffCaseJudgement.id))
+                .filter(QptiffCaseJudgement.case_id == QptiffWorkflowCaseTable.case_id)
+                .correlate(QptiffWorkflowCaseTable)
+                .as_scalar()
             )
-            .exists()
-        )
-        return _stat_time_filter(query.filter(has_signal), time_type, start_utc, end_utc)
+            condition = (
+                db.session.query(QptiffCaseJudgement.id).filter(
+                    QptiffCaseJudgement.case_id == QptiffWorkflowCaseTable.case_id,
+                    QptiffCaseJudgement.id == subq,
+                    QptiffCaseJudgement.verdict == target_verdict
+                ).exists()
+            )
+        return _stat_time_filter(query.filter(condition), time_type, start_utc, end_utc)
+
     column = STAT_FEATURE_COLUMNS[feature]
     return query.filter(column.isnot(None), column >= start_utc, column <= end_utc)
 
@@ -5548,4 +5646,3 @@ def qptiff_statistics_cases_export():
 if __name__ == '__main__':  
     # print(app.url_map)
     app.run(host='0.0.0.0', port=5200)
-
