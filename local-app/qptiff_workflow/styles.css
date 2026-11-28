@@ -1722,8 +1722,44 @@ button:hover {
 
 .stat-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    /* 固定 4 列：8 张卡片正好两行，避免最后一张落单 */
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px;
+}
+
+@media (max-width: 960px) {
+    .stat-cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 560px) {
+    .stat-cards {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* 统计页筛选区共 12 格（11 个控件 + 操作组）：4/3/2/1 列都能整除，最后一行不留空洞 */
+.stat-filters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1180px) {
+    .stat-filters {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 820px) {
+    .stat-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 520px) {
+    .stat-filters {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .stat-card {
@@ -1906,7 +1942,7 @@ button:hover {
 }
 
 .stat-filters .audit-filter-actions {
-    grid-column: 1 / -1;
+    grid-column: auto;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
@@ -1914,6 +1950,8 @@ button:hover {
 
 .stat-filters .audit-filter-actions button {
     white-space: nowrap;
+    padding: 6px 9px;
+    font-size: 12px;
 }
 
 .stat-chart-box {
@@ -1935,39 +1973,6 @@ button:hover {
 .stat-content.is-loading {
     opacity: .55;
     pointer-events: none;
-}
-
-.stat-card {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    padding: 12px 14px;
-    text-align: left;
-    border: 1px solid var(--viewer-border-soft);
-    border-radius: var(--viewer-radius);
-    background: var(--viewer-surface);
-    color: var(--viewer-text);
-    cursor: pointer;
-}
-
-.stat-card:hover,
-.stat-card:focus-visible {
-    border-color: var(--viewer-accent);
-    background: var(--viewer-accent-soft);
-    color: var(--viewer-text);
-}
-
-.stat-card-more {
-    font-size: 11px;
-    color: var(--viewer-accent);
-    opacity: 0;
-    transition: opacity .15s ease;
-}
-
-.stat-card:hover .stat-card-more,
-.stat-card:focus-visible .stat-card-more {
-    opacity: 1;
 }
 
 .stat-chart-box {
@@ -2118,4 +2123,177 @@ button:hover {
     padding: 22px;
     text-align: center;
     color: var(--viewer-text-muted);
+}
+
+.stat-card-note {
+    margin: 8px 0 14px;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.stat-dup-hint {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: #b45309;
+}
+
+.stat-case-export {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--viewer-border-soft);
+    font-size: 12px;
+}
+
+/* 探针与判读规则（F33 第二批 S2） */
+.probe-table-wrap {
+    margin-top: 12px;
+}
+
+.probe-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+
+.probe-row--active {
+    background: var(--viewer-accent-soft);
+}
+
+.probe-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+
+.probe-tag--on {
+    background: rgba(34, 160, 90, 0.14);
+    color: #1c7a45;
+}
+
+.probe-tag--off {
+    background: rgba(120, 120, 120, 0.14);
+    color: var(--viewer-text-muted);
+}
+
+.probe-form,
+.probe-detail {
+    margin-top: 14px;
+    padding: 14px;
+    border: 1px solid var(--viewer-border-soft);
+    border-radius: var(--viewer-radius);
+    background: var(--viewer-surface);
+}
+
+.probe-form h4,
+.probe-detail h4 {
+    margin: 0 0 10px;
+    font-size: 13px;
+}
+
+.probe-detail h4:not(:first-of-type) {
+    margin-top: 18px;
+}
+
+.probe-detail-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.probe-detail-head h3 {
+    margin: 0 0 4px;
+    font-size: 15px;
+}
+
+.probe-form-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.probe-form-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--viewer-text-muted);
+}
+
+.probe-form-grid input,
+.probe-form-grid select {
+    width: 100%;
+}
+
+.probe-form-wide {
+    grid-column: span 2;
+}
+
+.probe-form-grid .probe-check {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.probe-form-grid .probe-check input {
+    width: auto;
+    flex: 0 0 auto;
+}
+
+.probe-rule-form {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--viewer-border-soft);
+}
+
+.probe-history {
+    margin-top: 8px;
+    max-height: 240px;
+    overflow: auto;
+    font-size: 12px;
+}
+
+.probe-history-item {
+    display: grid;
+    grid-template-columns: 150px 110px 110px minmax(0, 1fr);
+    gap: 10px;
+    padding: 5px 0;
+    border-bottom: 1px dashed var(--viewer-border-soft);
+}
+
+@media (max-width: 1180px) {
+    .probe-form-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 820px) {
+    .probe-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .probe-history-item {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+@media (max-width: 560px) {
+    .probe-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .probe-form-wide {
+        grid-column: span 1;
+    }
+
+    .probe-history-item {
+        grid-template-columns: 1fr;
+    }
 }

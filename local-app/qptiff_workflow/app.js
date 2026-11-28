@@ -991,6 +991,7 @@ async function renderAdmin(role) {
                     <div class="actions">
                         <button type="button" data-open-audit>审计查询</button>
                         <button type="button" data-open-stats>统计报表</button>
+                        <button type="button" data-open-probes>探针与阈值</button>
                         <button type="button" data-refresh-awaits>刷新</button>
                     </div>
                 </div>
@@ -1000,6 +1001,7 @@ async function renderAdmin(role) {
     `;
     view.querySelector('[data-open-audit]').addEventListener('click', () => setRoute('audit'));
     view.querySelector('[data-open-stats]').addEventListener('click', () => setRoute('statistics'));
+    view.querySelector('[data-open-probes]').addEventListener('click', () => setRoute('probes'));
     view.querySelector('[data-refresh-awaits]').addEventListener('click', loadAwaitList);
     await loadAwaitList();
 }
@@ -2026,10 +2028,13 @@ function statsFilterValues() {
         start: auditDateTimeToIso(read('statStart')),
         end: auditDateTimeToIso(read('statEnd')),
         granularity: read('statGranularity') || 'day',
+        time_type: read('statTimeType') || 'all',
         probe_name: read('statProbeName'),
         probe_type: read('statProbeType'),
         signal_color: read('statSignal'),
         doctor: read('statDoctor'),
+        detector: read('statDetector'),
+        judge: read('statJudge'),
         reviewer: read('statReviewer'),
     };
 }
@@ -2042,6 +2047,41 @@ function statsParams(extra = {}) {
     return params;
 }
 
+async function downloadExportResponse(response, fallbackBase, format) {
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const matched = disposition.match(/filename=([^;]+)/i);
+    const filename = matched ? matched[1].trim().replace(/^"|"$/g, '') : `${fallbackBase}.${format}`;
+    const blob = await response.blob();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+}
+
+async function exportStatCases(format, button) {
+    const params = statsParams({ feature: statCaseState.feature, format });
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch(
+            `/api/qptiff_statistics/cases/export?${params.toString()}`,
+            { credentials: 'same-origin' }
+        );
+        if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            alert(payload.error || '导出失败');
+            return;
+        }
+        await downloadExportResponse(response, 'qptiff_statistics_cases', format);
+    } catch (error) {
+        alert(error.message || '导出失败');
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
 async function loadStatisticsOptions() {
     try {
         return await apiFetch('/api/qptiff_statistics/options');
@@ -2051,19 +2091,25 @@ async function loadStatisticsOptions() {
 }
 
 /** 关键字包含匹配：命中位置越靠前越优先，其次短串优先。 */
+/**
+ * 候选匹配：option 可为字符串，也可为 { value, label }。
+ * 后者用于「提交原值、显示带标注的文案」（如探针名加「疑似重复」后缀）。
+ */
 function comboMatch(options, keyword) {
     const query = (keyword || '').trim().toLowerCase();
     const matched = [];
     (options || []).forEach((option) => {
-        const text = String(option || '');
-        if (!text) return;
-        const lower = text.toLowerCase();
+        const isObject = option && typeof option === 'object';
+        const value = String((isObject ? option.value : option) || '');
+        if (!value) return;
+        const label = isObject && option.label ? String(option.label) : value;
+        const lower = value.toLowerCase();
         const at = query ? lower.indexOf(query) : 0;
         if (query && at < 0) return;
-        matched.push({ text, at, length: text.length });
+        matched.push({ value, label, at, length: value.length });
     });
-    matched.sort((a, b) => (a.at - b.at) || (a.length - b.length) || a.text.localeCompare(b.text, 'zh-CN'));
-    return matched.slice(0, 60).map((item) => item.text);
+    matched.sort((a, b) => (a.at - b.at) || (a.length - b.length) || a.value.localeCompare(b.value, 'zh-CN'));
+    return matched.slice(0, 60);
 }
 
 function comboField(label, inputId, placeholder) {
@@ -2106,8 +2152,8 @@ function bindCombo(inputId, options, onPick) {
         if (!current.length) {
             list.innerHTML = '<div class="combo-empty">没有匹配项，可直接回车按输入内容查询</div>';
         } else {
-            list.innerHTML = current.map((text, index) => `
-                <button type="button" class="combo-item${index === active ? ' is-active' : ''}" data-combo-value="${escapeHtml(text)}">${escapeHtml(text)}</button>
+            list.innerHTML = current.map((item, index) => `
+                <button type="button" class="combo-item${index === active ? ' is-active' : ''}" data-combo-value="${escapeHtml(item.value)}" title="${escapeHtml(item.value)}">${escapeHtml(item.label)}</button>
             `).join('');
         }
         list.hidden = false;
@@ -2140,7 +2186,7 @@ function bindCombo(inputId, options, onPick) {
         if (event.key === 'Enter') {
             event.preventDefault();
             if (!list.hidden && active >= 0 && current[active] !== undefined) {
-                choose(current[active]);
+                choose(current[active].value);
             } else {
                 close();
                 loadStatistics();
@@ -2181,13 +2227,29 @@ function statSummaryCards(data) {
             feature: feature.key,
         })),
         { label: '信号点数', value: data.signals.total, unit: '个', feature: 'signals' },
+        {
+            label: '细胞总数',
+            value: data.signals.cells || 0,
+            unit: '个',
+            feature: 'all',
+            hint: '查看命中病例',
+            title: `按标签「共 N 个细胞」解析，未含人工计数调整；已标注病例平均 ${data.signals.cells_by_case || 0} 个/例`,
+        },
+        {
+            label: '无信号细胞',
+            value: data.signals.cells_without_signal || 0,
+            unit: '个',
+            feature: 'all',
+            hint: '查看命中病例',
+            title: '细胞标签中红/绿/黄计数全为 0 的细胞',
+        },
     ];
     return cards.map((card) => `
-        <button type="button" class="stat-card" data-stat-card="${card.feature}" title="点击查看对应病例">
+        <button type="button" class="stat-card" data-stat-card="${card.feature}" title="${escapeHtml(card.title || '点击查看对应病例')}">
             <span class="stat-card-label">${escapeHtml(card.label)}</span>
             <strong class="stat-card-value">${escapeHtml(String(card.value))}</strong>
             <span class="stat-card-unit">${escapeHtml(card.unit)}</span>
-            <span class="stat-card-more">查看病例 ›</span>
+            <span class="stat-card-more">${escapeHtml(card.hint || '查看病例')} ›</span>
         </button>
     `).join('');
 }
@@ -2334,6 +2396,10 @@ function renderStatisticsBody(data, available) {
     return `
         ${emptyHint}
         <div class="stat-cards">${statSummaryCards(data)}</div>
+        <p class="muted stat-card-note">
+            ${escapeHtml(data.scope.card_note || '')}
+            ${escapeHtml(data.signals.cells_basis || '')}
+        </p>
         <div class="stat-block">
             <div class="stat-block-head">
                 <h4>时段量（${escapeHtml(data.range.granularity_label)}）</h4>
@@ -2428,10 +2494,14 @@ async function loadStatCases() {
         statCaseState.pages = data.pages;
         statCaseState.total = data.total;
         if (hint) {
-            const extra = statCaseState.feature === 'signals'
-                ? '信号点取每个病例最新快照的区域统计之和。'
-                : '时点按该时点自身发生时间落在统计时段内。';
-            hint.textContent = `统计时段 ${data.range.start_local} ~ ${data.range.end_local}（本地 UTC+8），共 ${data.total} 例。${extra}`;
+            const timeType = (data.range && data.range.time_type) || 'all';
+            const timeNote = timeType === 'all'
+                ? '命中范围：四个时点任一落入统计时段'
+                : `命中范围：${(data.range && data.range.time_type_label) || timeType}落入统计时段`;
+            const signalNote = statCaseState.feature === 'signals'
+                ? '；信号点取每个病例最新快照的区域统计之和'
+                : '';
+            hint.textContent = `统计时段 ${data.range.start_local} ~ ${data.range.end_local}（本地 UTC+8），共 ${data.total} 例。${timeNote}${signalNote}。`;
         }
         if (info) info.textContent = data.total ? `第 ${data.page} / ${data.pages} 页` : '';
         if (!data.items.length) {
@@ -2441,7 +2511,7 @@ async function loadStatCases() {
         list.innerHTML = `
             <table class="stat-case-table">
                 <thead>
-                    <tr><th>病例</th><th>患者</th><th>探针</th><th>状态</th><th>时点</th><th>操作</th></tr>
+                    <tr><th>病例</th><th>患者</th><th>探针</th><th title="细胞数按标签解析；信号为红+绿+黄合计">细胞 / 信号</th><th>状态</th><th>时点</th><th>操作</th></tr>
                 </thead>
                 <tbody>
                     ${data.items.map((item) => `
@@ -2449,6 +2519,7 @@ async function loadStatCases() {
                             <td class="nowrap">#${item.case_id}${item.pathology_no ? `<div class="muted">${escapeHtml(item.pathology_no)}</div>` : ''}</td>
                             <td>${escapeHtml(item.patient_name || '未填写')}${(item.gender || item.age) ? `<div class="muted">${escapeHtml(item.gender || '')}${item.age ? ` · ${escapeHtml(String(item.age))} 岁` : ''}</div>` : ''}</td>
                             <td>${escapeHtml(item.probe_name || '未填写')}${item.probe_type ? `<div class="muted">${escapeHtml(item.probe_type)}</div>` : ''}</td>
+                            <td class="nowrap">${item.cells ?? 0} / ${item.signals ?? 0}<div class="muted">无信号 ${item.signals_without ?? 0}</div></td>
                             <td class="nowrap">${escapeHtml(STAT_CASE_STATUS_LABELS[item.status] || item.status || '—')}</td>
                             <td class="nowrap">${escapeHtml(statCaseTimeText(item))}</td>
                             <td class="nowrap stat-case-ops">
@@ -2491,9 +2562,19 @@ async function openStatCaseDialog(feature) {
 
 async function renderStatisticsPage() {
     if (!ensureLogin()) return;
-    const [options, statOptions] = await Promise.all([loadAuditFilterOptions(), loadStatisticsOptions()]);
-    const probeTypes = (options.probe_types || []).map(
-        (item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`
+    const statOptions = await loadStatisticsOptions();
+    // 探针取值同值不同写法（HER2 / her2 / HER-2）：候选里加后缀提示，
+    // 提交时仍用原值（后端按包含匹配），只做展示标记，不合并历史数据
+    const dupProbeNames = new Set();
+    const dupProbeTypes = new Set();
+    (statOptions.probe_duplicates || []).forEach((group) => {
+        (group.values || []).forEach((value) => {
+            (group.kind === 'type' ? dupProbeTypes : dupProbeNames).add(value);
+        });
+    });
+    const withDupMark = (value, dupSet) => (dupSet.has(value) ? `${value}（疑似重复）` : value);
+    const probeTypes = (statOptions.probe_types || []).map(
+        (item) => `<option value="${escapeHtml(item)}">${escapeHtml(withDupMark(item, dupProbeTypes))}</option>`
     ).join('');
     view.innerHTML = `
         <section class="panel">
@@ -2503,6 +2584,7 @@ async function renderStatisticsPage() {
                     <div>
                         <h3>统计报表</h3>
                         <p class="muted">按检测时段、探针、人员统计工作量与信号分布；点击上方数字卡片可查看对应病例。</p>
+                        <p class="muted stat-dup-hint" id="statDupHint" hidden></p>
                     </div>
                     <div class="actions">
                         <button type="button" data-back-admin>返回管理台</button>
@@ -2519,6 +2601,13 @@ async function renderStatisticsPage() {
                         <option value="week">按周</option>
                         <option value="month">按月</option>
                     </select></label>
+                    <label>时间口径<select id="statTimeType">
+                        <option value="all">全部时点（任一命中）</option>
+                        <option value="submitted">送检时间</option>
+                        <option value="detected">检测完成时间</option>
+                        <option value="report_submitted">报告提交时间</option>
+                        <option value="review_archived">审核归档时间</option>
+                    </select></label>
                     ${comboField('探针名称', 'statProbeName', '输入关键字，按包含匹配')}
                     <label>探针类型<select id="statProbeType"><option value="">全部</option>${probeTypes}</select></label>
                     <label>信号颜色<select id="statSignal">
@@ -2527,8 +2616,10 @@ async function renderStatisticsPage() {
                         <option value="green">含绿色信号</option>
                         <option value="yellow">含黄色信号</option>
                     </select></label>
-                    ${comboField('检测医生', 'statDoctor', '选择或输入用户名')}
-                    ${comboField('审核人', 'statReviewer', '选择或输入用户名')}
+                    ${comboField('负责医生', 'statDoctor', '按分配医生筛选')}
+                    ${comboField('检测确认人', 'statDetector', '按检测完成确认人筛选')}
+                    ${comboField('判读人员', 'statJudge', '与检测确认人互斥，二选一')}
+                    ${comboField('审核人', 'statReviewer', '按审核人筛选')}
                     <div class="audit-filter-actions">
                         <button class="primary" type="button" data-stat-search>查询</button>
                         <button type="button" data-stat-days="7">近7天</button>
@@ -2551,6 +2642,11 @@ async function renderStatisticsPage() {
                     <button type="button" data-stat-case-page="prev">上一页</button>
                     <span id="statCasePageInfo" class="muted"></span>
                     <button type="button" data-stat-case-page="next">下一页</button>
+                </div>
+                <div class="stat-case-export">
+                    <button type="button" data-stat-case-export="csv">导出明细 CSV</button>
+                    <button type="button" data-stat-case-export="xlsx">导出明细 Excel</button>
+                    <span class="muted">导出当前筛选条件下的全部病例，不只当前页</span>
                 </div>
             </div>
         </div>
@@ -2586,17 +2682,7 @@ async function renderStatisticsPage() {
                     alert(payload.error || '导出失败');
                     return;
                 }
-                const disposition = response.headers.get('Content-Disposition') || '';
-                const matched = disposition.match(/filename=([^;]+)/i);
-                const filename = matched ? matched[1].trim().replace(/^"|"$/g, '') : `qptiff_statistics.${format}`;
-                const blob = await response.blob();
-                const link = document.createElement('a');
-                link.href = URL.createObjectURL(blob);
-                link.download = filename;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+                await downloadExportResponse(response, 'qptiff_statistics', format);
             } catch (error) {
                 alert(error.message || '导出失败');
             } finally {
@@ -2612,9 +2698,40 @@ async function renderStatisticsPage() {
         });
     });
 
-    bindCombo('statProbeName', statOptions.probe_names || [], () => loadStatistics());
+    bindCombo(
+        'statProbeName',
+        (statOptions.probe_names || []).map((name) => ({
+            value: name,
+            label: withDupMark(name, dupProbeNames),
+        })),
+        () => loadStatistics()
+    );
     bindCombo('statDoctor', statOptions.doctors || [], () => loadStatistics());
+    // 判读人员与检测确认人当前同源（同一份 detect 事件），界面二选一
+    bindCombo('statDetector', statOptions.detectors || [], () => {
+        const judge = document.getElementById('statJudge');
+        if (judge && judge.value) judge.value = '';
+        loadStatistics();
+    });
+    bindCombo('statJudge', statOptions.judges || [], () => {
+        const detector = document.getElementById('statDetector');
+        if (detector && detector.value) detector.value = '';
+        loadStatistics();
+    });
     bindCombo('statReviewer', statOptions.reviewers || [], () => loadStatistics());
+
+    const dupHint = document.getElementById('statDupHint');
+    if (dupHint) {
+        const duplicates = statOptions.probe_duplicates || [];
+        if (duplicates.length) {
+            dupHint.hidden = false;
+            dupHint.textContent = '探针取值存在疑似重复：' + duplicates.map(
+                (item) => `${item.kind === 'name' ? '名称' : '类型'}「${item.values.join(' / ')}」`
+            ).join('；') + '。本批次只做展示归一化，未合并历史数据。';
+        } else {
+            dupHint.hidden = true;
+        }
+    }
 
     const content = document.getElementById('statContent');
     if (content) {
@@ -2630,6 +2747,11 @@ async function renderStatisticsPage() {
         dialog.querySelector('[data-close-stat-case]').addEventListener('click', closeStatCaseDialog);
         dialog.addEventListener('click', (event) => {
             if (event.target === dialog) closeStatCaseDialog();
+        });
+        dialog.querySelectorAll('[data-stat-case-export]').forEach((button) => {
+            button.addEventListener('click', () => {
+                exportStatCases(button.dataset.statCaseExport, button);
+            });
         });
         dialog.querySelectorAll('[data-stat-case-page]').forEach((button) => {
             button.addEventListener('click', () => {
@@ -2675,6 +2797,403 @@ async function renderStatisticsPage() {
     await loadStatistics();
 }
 
+// ---------------------------------------------------------------------------
+// 探针与判读规则（F33 第二批 S2）
+//
+// 规则按探针版本化：改条件 = 新增版本，旧版本只停用不删除。
+// 未登记 / 未启用的探针不出系统判读结论，统计里一律记为「未判定」。
+// ---------------------------------------------------------------------------
+
+let probeCatalogCache = null;
+let probeCandidateCache = { probe_names: [], probe_types: [] };
+let probeSelectedCode = '';
+
+const PROBE_ACTION_LABELS = {
+    create: '新建版本',
+    enable: '启用',
+    disable: '停用',
+    disable_auto: '自动停用',
+    dict_create: '新增探针',
+    dict_update: '修改探针',
+};
+
+function probeRuleConditionText(rule) {
+    if (!rule) return '未配置规则';
+    const parts = [];
+    if (rule.cell_red_min !== null && rule.cell_red_min !== undefined) parts.push(`红≥${rule.cell_red_min}`);
+    if (rule.cell_green_min !== null && rule.cell_green_min !== undefined) parts.push(`绿≥${rule.cell_green_min}`);
+    if (rule.cell_yellow_min !== null && rule.cell_yellow_min !== undefined) parts.push(`黄≥${rule.cell_yellow_min}`);
+    const ratio = Number(rule.region_abnormal_ratio);
+    const compare = rule.region_comparator === '>' ? '>' : '≥';
+    return `${parts.length ? parts.join(' / ') : '无颜色约束'}，异常细胞占比 ${compare} ${Number.isFinite(ratio) ? ratio : 0.5}`;
+}
+
+function probeRulesOf(code) {
+    return (probeCatalogCache?.rules || {})[code] || [];
+}
+
+function probeActiveRule(code) {
+    const activeId = (probeCatalogCache?.active_rule_ids || {})[code];
+    return probeRulesOf(code).find((item) => item.id === activeId) || null;
+}
+
+function probeFormHtml() {
+    const nameOptions = (probeCandidateCache.probe_names || [])
+        .map((item) => `<option value="${escapeHtml(item)}"></option>`).join('');
+    const typeOptions = (probeCandidateCache.probe_types || [])
+        .map((item) => `<option value="${escapeHtml(item)}"></option>`).join('');
+    return `
+        <div class="probe-form" id="probeForm" hidden>
+            <h4 id="probeFormTitle">新增探针</h4>
+            <div class="probe-form-grid">
+                <label>探针编码 *<input id="probeCode" maxlength="64" placeholder="唯一标识，如 HER2"></label>
+                <label>探针名称<input id="probeName" maxlength="128" list="probeNameOptions" placeholder="与病例里写的探针名一致"></label>
+                <label>探针类型<input id="probeType" maxlength="64" list="probeTypeOptions" placeholder="可选"></label>
+                <label>正常信号<input id="probeNormal" maxlength="32" placeholder="如 2红1绿"></label>
+                <label class="probe-form-wide">备注<input id="probeNote" placeholder="可选"></label>
+            </div>
+            <p class="muted">匹配顺序：探针编码 → 探针名称 → 探针类型（类型需在字典里唯一命中）。类型命中多条时不猜，按未判定处理。</p>
+            <div class="actions">
+                <button class="primary" type="button" data-probe-save>保存</button>
+                <button type="button" data-probe-cancel>取消</button>
+            </div>
+            <datalist id="probeNameOptions">${nameOptions}</datalist>
+            <datalist id="probeTypeOptions">${typeOptions}</datalist>
+        </div>
+    `;
+}
+
+function probeListHtml() {
+    const probes = probeCatalogCache?.probes || [];
+    if (!probes.length) {
+        const names = (probeCandidateCache.probe_names || []).join(' / ');
+        return `<div class="empty-state">探针字典为空。病例里现有的探针是「${escapeHtml(names || '无')}」。先新增探针并配置阈值规则，统计才会有系统判读结论；未登记的探针记为「未判定」，不进阳性率分母。</div>`;
+    }
+    const rows = probes.map((probe) => {
+        const active = probeActiveRule(probe.probe_code);
+        const ruleText = active
+            ? `<span class="probe-tag probe-tag--on">v${active.rule_version}</span> ${escapeHtml(probeRuleConditionText(active))}`
+            : '<span class="probe-tag probe-tag--off">未启用规则</span>';
+        return `
+            <tr class="${probeSelectedCode === probe.probe_code ? 'probe-row--active' : ''}">
+                <td class="nowrap"><span class="probe-code">${escapeHtml(probe.probe_code)}</span></td>
+                <td>${escapeHtml(probe.probe_name || '—')}</td>
+                <td>${escapeHtml(probe.probe_type || '—')}</td>
+                <td class="nowrap">${probe.case_count || 0}</td>
+                <td>${ruleText}</td>
+                <td class="nowrap">
+                    <button type="button" data-probe-detail="${escapeHtml(probe.probe_code)}">规则</button>
+                    <button type="button" data-probe-edit="${escapeHtml(probe.probe_code)}">编辑</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+    return `
+        <div class="audit-table-wrap probe-table-wrap">
+            <table class="audit-table">
+                <thead><tr><th>编码</th><th>名称</th><th>类型</th><th>覆盖病例</th><th>当前规则</th><th>操作</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table>
+        </div>
+    `;
+}
+
+function probeDetailHtml(code) {
+    const probe = (probeCatalogCache?.probes || []).find((item) => item.probe_code === code);
+    if (!probe) return '';
+    const rules = probeRulesOf(code);
+    const ruleRows = rules.length ? rules.map((rule) => `
+        <tr>
+            <td class="nowrap">v${rule.rule_version}</td>
+            <td>${escapeHtml(probeRuleConditionText(rule))}</td>
+            <td class="nowrap">${rule.enabled
+                ? '<span class="probe-tag probe-tag--on">启用</span>'
+                : '<span class="probe-tag probe-tag--off">停用</span>'}</td>
+            <td class="nowrap">${escapeHtml(rule.created_by || '—')}<br><span class="muted">${escapeHtml(formatChinaTime(rule.created_at) || '')}</span></td>
+            <td>${escapeHtml(rule.reason || '')}</td>
+            <td class="nowrap">
+                <button type="button" data-probe-rule-toggle="${rule.id}" data-target-enabled="${rule.enabled ? 0 : 1}">${rule.enabled ? '停用' : '启用'}</button>
+            </td>
+        </tr>
+    `).join('') : '<tr><td colspan="6" class="muted">还没有规则版本。填好阈值后保存，会生成 v1。</td></tr>';
+
+    return `
+        <div class="probe-detail-head">
+            <div>
+                <h3>${escapeHtml(probe.probe_name || probe.probe_code)}</h3>
+                <p class="muted">编码 ${escapeHtml(probe.probe_code)}　·　类型 ${escapeHtml(probe.probe_type || '未填')}　·　覆盖病例 ${probe.case_count || 0}</p>
+            </div>
+            <button type="button" data-probe-detail-close>收起</button>
+        </div>
+        <div class="probe-rule-form">
+            <h4>新增规则版本</h4>
+            <div class="probe-form-grid">
+                <label>红点下限<input id="probeRuleRed" type="number" min="0" step="1" placeholder="不限制"></label>
+                <label>绿点下限<input id="probeRuleGreen" type="number" min="0" step="1" placeholder="不限制"></label>
+                <label>黄点下限<input id="probeRuleYellow" type="number" min="0" step="1" placeholder="不限制"></label>
+                <label>异常细胞占比阈值<input id="probeRuleRatio" type="number" min="0" max="1" step="0.01" value="0.5"></label>
+                <label>比较符<select id="probeRuleComparator">
+                    <option value=">=">≥（含等于）</option>
+                    <option value=">">＞（严格）</option>
+                </select></label>
+                <label>多区域合成<select id="probeRuleCombine">
+                    <option value="any">任一区域阳性 → 阳性</option>
+                    <option value="all">全部区域阳性 → 阳性</option>
+                </select></label>
+                <label>生效时间<input id="probeRuleEffective" type="datetime-local" title="留空表示立即生效"></label>
+                <label class="probe-check"><input id="probeRuleEnabled" type="checkbox"> 保存后立即启用</label>
+            </div>
+            <p class="muted">红 / 绿 / 黄至少填一项，留空表示不约束该颜色；未启用的版本只存档、不参与判定。规则只对保存后的新标注生效，历史区域统计不会自动重判。</p>
+            <div class="actions">
+                <button class="primary" type="button" data-probe-rule-save>保存为新版本</button>
+            </div>
+        </div>
+        <h4>历史版本</h4>
+        <div class="audit-table-wrap">
+            <table class="audit-table">
+                <thead><tr><th>版本</th><th>判定条件</th><th>状态</th><th>创建</th><th>原因</th><th>操作</th></tr></thead>
+                <tbody>${ruleRows}</tbody>
+            </table>
+        </div>
+        <h4>变更历史</h4>
+        <div id="probeHistory" class="probe-history muted">加载中…</div>
+    `;
+}
+
+async function loadProbeHistory(code) {
+    const box = document.getElementById('probeHistory');
+    if (!box) return;
+    try {
+        const data = await apiFetch(`/api/qptiff_probe/history?probe_code=${encodeURIComponent(code)}`);
+        const items = data.items || [];
+        if (!items.length) {
+            box.textContent = '暂无变更记录';
+            return;
+        }
+        box.innerHTML = items.map((item) => `
+            <div class="probe-history-item">
+                <span class="nowrap">${escapeHtml(formatChinaTime(item.occurred_at) || '')}</span>
+                <span class="nowrap">${escapeHtml(item.operator || '—')}</span>
+                <span class="nowrap">${escapeHtml(PROBE_ACTION_LABELS[item.action] || item.action)}${item.rule_version ? ` v${item.rule_version}` : ''}</span>
+                <span>${escapeHtml(item.reason || '')}</span>
+            </div>
+        `).join('');
+    } catch (error) {
+        box.textContent = error.message;
+    }
+}
+
+async function refreshProbeCatalog() {
+    probeCatalogCache = await apiFetch('/api/qptiff_probe/catalog');
+    const list = document.getElementById('probeList');
+    if (list) list.innerHTML = probeListHtml();
+    if (probeSelectedCode) {
+        const box = document.getElementById('probeDetail');
+        if (box) {
+            box.hidden = false;
+            box.innerHTML = probeDetailHtml(probeSelectedCode);
+            await loadProbeHistory(probeSelectedCode);
+        }
+    }
+}
+
+async function showProbeDetail(code) {
+    probeSelectedCode = code;
+    const box = document.getElementById('probeDetail');
+    const list = document.getElementById('probeList');
+    if (list) list.innerHTML = probeListHtml();
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = probeDetailHtml(code);
+    await loadProbeHistory(code);
+}
+
+function hideProbeDetail() {
+    probeSelectedCode = '';
+    const box = document.getElementById('probeDetail');
+    if (box) {
+        box.hidden = true;
+        box.innerHTML = '';
+    }
+    const list = document.getElementById('probeList');
+    if (list) list.innerHTML = probeListHtml();
+}
+
+function openProbeForm(code = '') {
+    const form = document.getElementById('probeForm');
+    if (!form) return;
+    const probe = code
+        ? (probeCatalogCache?.probes || []).find((item) => item.probe_code === code)
+        : null;
+    form.hidden = false;
+    form.dataset.mode = probe ? 'edit' : 'create';
+    document.getElementById('probeFormTitle').textContent = probe
+        ? `编辑探针 ${probe.probe_code}` : '新增探针';
+    const codeInput = document.getElementById('probeCode');
+    codeInput.value = probe ? probe.probe_code : '';
+    codeInput.disabled = Boolean(probe);
+    document.getElementById('probeName').value = probe?.probe_name || '';
+    document.getElementById('probeType').value = probe?.probe_type || '';
+    document.getElementById('probeNormal').value = probe?.normal_signal || '';
+    document.getElementById('probeNote').value = probe?.note || '';
+}
+
+function closeProbeForm() {
+    const form = document.getElementById('probeForm');
+    if (!form) return;
+    form.hidden = true;
+    form.dataset.mode = 'create';
+}
+
+async function saveProbeDict() {
+    const form = document.getElementById('probeForm');
+    const mode = form?.dataset.mode || 'create';
+    const code = (document.getElementById('probeCode')?.value || '').trim();
+    if (!code) {
+        alert('请填写探针编码');
+        return;
+    }
+    let reason = '';
+    if (mode === 'edit') {
+        reason = (prompt('修改探针须填写变更原因') || '').trim();
+        if (!reason) return;
+    }
+    const payload = {
+        probe_code: code,
+        probe_name: (document.getElementById('probeName')?.value || '').trim(),
+        probe_type: (document.getElementById('probeType')?.value || '').trim(),
+        normal_signal: (document.getElementById('probeNormal')?.value || '').trim(),
+        note: (document.getElementById('probeNote')?.value || '').trim(),
+        reason,
+    };
+    if (mode === 'create') payload.enabled = true;
+    try {
+        await apiFetch('/api/qptiff_probe/dict', { method: 'POST', body: JSON.stringify(payload) });
+        closeProbeForm();
+        await refreshProbeCatalog();
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+async function saveProbeRule() {
+    const code = probeSelectedCode;
+    if (!code) return;
+    const reason = (prompt('新增规则版本须填写变更原因') || '').trim();
+    if (!reason) return;
+    const read = (id) => (document.getElementById(id)?.value || '').trim();
+    const payload = {
+        probe_code: code,
+        reason,
+        cell_red_min: read('probeRuleRed'),
+        cell_green_min: read('probeRuleGreen'),
+        cell_yellow_min: read('probeRuleYellow'),
+        region_abnormal_ratio: read('probeRuleRatio') || '0.5',
+        region_comparator: read('probeRuleComparator') || '>=',
+        case_combine: read('probeRuleCombine') || 'any',
+        enabled: Boolean(document.getElementById('probeRuleEnabled')?.checked),
+        effective_from: '',
+    };
+    const effective = read('probeRuleEffective');
+    if (effective) {
+        const date = new Date(effective);
+        if (!Number.isNaN(date.getTime())) payload.effective_from = date.toISOString();
+    }
+    try {
+        await apiFetch('/api/qptiff_probe/rules', { method: 'POST', body: JSON.stringify(payload) });
+        await refreshProbeCatalog();
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+async function toggleProbeRule(button) {
+    const ruleId = button.dataset.probeRuleToggle;
+    const enable = button.dataset.targetEnabled === '1';
+    const reason = (prompt(enable ? '启用该版本的原因（必填）' : '停用该版本的原因（必填）') || '').trim();
+    if (!reason) return;
+    try {
+        await apiFetch(`/api/qptiff_probe/rules/${ruleId}/toggle`, {
+            method: 'POST',
+            body: JSON.stringify({ enabled: enable, reason }),
+        });
+        await refreshProbeCatalog();
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+function bindProbePage() {
+    const root = document.getElementById('probePageRoot');
+    if (!root) return;
+    root.querySelector('[data-back-admin]')?.addEventListener('click', () => setRoute('admin'));
+    root.querySelector('[data-probe-new]')?.addEventListener('click', () => openProbeForm());
+    root.querySelector('[data-probe-save]')?.addEventListener('click', saveProbeDict);
+    root.querySelector('[data-probe-cancel]')?.addEventListener('click', closeProbeForm);
+    root.onclick = (event) => {
+        const detailBtn = event.target.closest('[data-probe-detail]');
+        if (detailBtn) {
+            showProbeDetail(detailBtn.dataset.probeDetail);
+            return;
+        }
+        const editBtn = event.target.closest('[data-probe-edit]');
+        if (editBtn) {
+            openProbeForm(editBtn.dataset.probeEdit);
+            return;
+        }
+        if (event.target.closest('[data-probe-detail-close]')) {
+            hideProbeDetail();
+            return;
+        }
+        if (event.target.closest('[data-probe-rule-save]')) {
+            saveProbeRule();
+            return;
+        }
+        const toggleBtn = event.target.closest('[data-probe-rule-toggle]');
+        if (toggleBtn) toggleProbeRule(toggleBtn);
+    };
+}
+
+async function renderProbePage() {
+    if (!ensureLogin()) return;
+    try {
+        [probeCatalogCache, probeCandidateCache] = await Promise.all([
+            apiFetch('/api/qptiff_probe/catalog'),
+            apiFetch('/api/qptiff_probe/candidates'),
+        ]);
+    } catch (error) {
+        view.innerHTML = `
+            <section class="panel">
+                <div class="task-card">
+                    <div class="recognize-status warning">${escapeHtml(error.message)}</div>
+                </div>
+            </section>`;
+        return;
+    }
+    probeSelectedCode = '';
+    view.innerHTML = `
+        <section class="panel">
+            ${renderWorkspaceHeader(roles.admin)}
+            <div class="task-card" id="probePageRoot">
+                <div class="section-title">
+                    <div>
+                        <h3>探针与判读规则</h3>
+                        <p class="muted">规则按探针分版本：改条件 = 新增版本，历史版本只停用不删除。未登记或未启用规则的探针不产生系统判读结论，统计里记为「未判定」。</p>
+                    </div>
+                    <div class="actions">
+                        <button type="button" data-back-admin>返回管理台</button>
+                        <button class="primary" type="button" data-probe-new>新增探针</button>
+                    </div>
+                </div>
+                ${probeFormHtml()}
+                <div id="probeList">${probeListHtml()}</div>
+                <div id="probeDetail" class="probe-detail" hidden></div>
+            </div>
+        </section>
+    `;
+    bindProbePage();
+}
+
 async function render() {
     await loadCurrentUser();
     const route = getRoute();
@@ -2688,7 +3207,7 @@ async function render() {
         return;
     }
     const userRoute = currentUser?.role || 'login';
-    const isAdminPage = ['audit', 'statistics'].includes(routeInfo.name) && currentUser?.role === 'admin';
+    const isAdminPage = ['audit', 'statistics', 'probes'].includes(routeInfo.name) && currentUser?.role === 'admin';
     if (route !== userRoute && route !== 'login' && !isAdminPage) {
         if (routeInfo.name === 'review' && currentUser?.role === 'reviewer') {
             await renderReviewerCase(routeInfo.caseId);
@@ -2705,6 +3224,7 @@ async function render() {
     else if (userRoute === 'admin') {
         if (routeInfo.name === 'audit') await renderAuditLogPage();
         else if (routeInfo.name === 'statistics') await renderStatisticsPage();
+        else if (routeInfo.name === 'probes') await renderProbePage();
         else await renderAdmin(roles.admin);
     }
     else renderLogin();
