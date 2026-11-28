@@ -62,11 +62,13 @@ services:
 
       DB_HOST: mysql
 
-      DB_USER: ${DB_USER:-root}
+      # 应用使用受限账号（案 §6.2）：DB_APP_USER 只对业务表有 DML 权限，
+      # 对审计表只有 SELECT/INSERT，从账号层面阻止改删审计。root 仅留运维手工使用。
+      DB_USER: ${DB_APP_USER:-root}
 
-      DB_USERNAME: ${DB_USER:-root}
+      DB_USERNAME: ${DB_APP_USER:-root}
 
-      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_PASSWORD: ${DB_APP_PASSWORD:-changeme}
 
       DB_NAME: ${DB_NAME:-cell}
 
@@ -89,6 +91,16 @@ services:
       QPTIFF_REVIEWER_USERNAME: ${QPTIFF_REVIEWER_USERNAME:-qptiff3}
 
       MICROSERVICE_TIMEOUT: ${MICROSERVICE_TIMEOUT:-900}
+
+      # 审计必填的版本信息（方案 §5.3）。APP_VERSION/GIT_COMMIT 构建时注入，
+      # MODEL_VERSION/MODEL_CHECKSUM 由部署方写入 .env；缺失时审计记 unknown 并在查询页提示。
+      APP_VERSION: ${APP_VERSION:-dev}
+
+      GIT_COMMIT: ${GIT_COMMIT:-}
+
+      MODEL_VERSION: ${MODEL_VERSION:-}
+
+      MODEL_CHECKSUM: ${MODEL_CHECKSUM:-}
 
       CAMPUS_SOCKS_PROXY_URL: ${CAMPUS_SOCKS_PROXY_URL:-socks5://easyconnect_cell:1080}
 

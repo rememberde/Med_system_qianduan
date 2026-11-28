@@ -41,93 +41,6 @@ CREATE TABLE `await_table` (
   UNIQUE KEY `username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `coordinate_polygons_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `coordinate_polygons_table` (
-  `polygons_id` int NOT NULL AUTO_INCREMENT,
-  `picture_id` int NOT NULL,
-  `polygons_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`polygons_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `coordinate_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `coordinate_table` (
-  `rect_id` int NOT NULL AUTO_INCREMENT,
-  `picture_id` int NOT NULL,
-  `rect_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`rect_id`),
-  UNIQUE KEY `rect_id` (`rect_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `info_polygons_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `info_polygons_table` (
-  `info_polygons_id` int NOT NULL AUTO_INCREMENT,
-  `coordinate_polygons_id` int NOT NULL,
-  `yolo_polygons_id` int NOT NULL,
-  PRIMARY KEY (`info_polygons_id`),
-  UNIQUE KEY `coordinate_polygons_id` (`coordinate_polygons_id`),
-  UNIQUE KEY `yolo_polygons_id` (`yolo_polygons_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `info_rect_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `info_rect_table` (
-  `info_rect_id` int NOT NULL AUTO_INCREMENT,
-  `coordinate_rect_id` int NOT NULL,
-  `yolo_rect_id` int NOT NULL,
-  PRIMARY KEY (`info_rect_id`),
-  UNIQUE KEY `coordinate_rect_id` (`coordinate_rect_id`),
-  UNIQUE KEY `yolo_rect_id` (`yolo_rect_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `info_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `info_table` (
-  `info_id` int NOT NULL AUTO_INCREMENT,
-  `user_id` int NOT NULL,
-  `info_picture_id` int NOT NULL,
-  `info_rect_id` int DEFAULT NULL,
-  `info_polygons_id` int DEFAULT NULL,
-  `info_mask_id` int DEFAULT NULL,
-  PRIMARY KEY (`info_id`),
-  UNIQUE KEY `info_id` (`info_id`),
-  UNIQUE KEY `user_id` (`user_id`),
-  UNIQUE KEY `info_picture_id` (`info_picture_id`),
-  UNIQUE KEY `info_rect_id` (`info_rect_id`),
-  UNIQUE KEY `info_polygons_id` (`info_polygons_id`),
-  UNIQUE KEY `info_mask_id` (`info_mask_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `mask_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `mask_table` (
-  `mask_id` int NOT NULL AUTO_INCREMENT,
-  `picture_id` int DEFAULT NULL,
-  `picture_url` varchar(512) DEFAULT NULL,
-  `mask_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`mask_id`),
-  UNIQUE KEY `mask_id` (`mask_id`),
-  UNIQUE KEY `picture_id` (`picture_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `picture_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `picture_table` (
-  `picture_id` int NOT NULL AUTO_INCREMENT,
-  `picture_name` varchar(45) NOT NULL,
-  `picture_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`picture_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `qptiff_await_table`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -235,29 +148,6 @@ CREATE TABLE `user_table` (
   PRIMARY KEY (`user_id`),
   UNIQUE KEY `user_id_UNIQUE` (`user_id`),
   UNIQUE KEY `username_UNIQUE` (`username`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `yolo_polygons_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `yolo_polygons_table` (
-  `yolo_id` int NOT NULL AUTO_INCREMENT,
-  `picture_id` int NOT NULL,
-  `yolo_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`yolo_id`),
-  UNIQUE KEY `picture_id` (`picture_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `yolo_rect_table`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `yolo_rect_table` (
-  `yolo_id` int NOT NULL AUTO_INCREMENT,
-  `picture_id` int NOT NULL,
-  `yolo_url` varchar(512) DEFAULT NULL,
-  PRIMARY KEY (`yolo_id`),
-  UNIQUE KEY `yolo_id` (`yolo_id`),
-  UNIQUE KEY `picture_id` (`picture_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

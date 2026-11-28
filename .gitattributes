@@ -2,6 +2,7 @@
 
 # 脚本必须保持 LF，否则 Linux/Docker 里执行会报 bad interpreter
 *.sh text eol=lf
+*.py text eol=lf
 *.bash text eol=lf
 Dockerfile* text eol=lf
 nginx.conf text eol=lf
